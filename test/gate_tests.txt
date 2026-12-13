@@ -40,6 +40,7 @@ run_home_existing_cover_reuse_test.py
 run_i18n_translation_test.py
 run_keyboard_navigation_response_test.py
 run_parsed_text_layout_alloc_test.py
+run_reader_build_wait_policy_test.py
 run_reader_indexing_popup_wait_test.py
 run_reader_line_spacing_test.py
 run_sd_font_coverage_index_test.py

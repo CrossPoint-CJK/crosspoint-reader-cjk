@@ -35,6 +35,7 @@
 #include "MappedInputManager.h"
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
+#include "ReaderBuildWaitPolicy.h"
 #include "ReaderUtils.h"
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
@@ -1490,9 +1491,13 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     }
   }
   if (section->isBuilding() && section->currentPage >= static_cast<int>(section->pageCount)) {
-    GUI.drawPopup(renderer, tr(STR_INDEXING));
-    renderer.waitRefreshComplete();
-    pagesUntilFullRefresh = 1;
+    // A turn past the watermark can show the last built page while indexing continues; only an
+    // empty build (or an anchor jump with no known destination) needs the blocking popup.
+    if (section->pageCount == 0 || !pendingAnchor.empty()) {
+      GUI.drawPopup(renderer, tr(STR_INDEXING));
+      renderer.waitRefreshComplete();
+      pagesUntilFullRefresh = 1;
+    }
     GfxRenderer::FrameBufferLoan loan(renderer);
     const Section::BuildResult buildResult =
         section->buildSomeMore(BUILD_PAGES_PER_CHUNK, FOREGROUND_BUILD_PARSE_STEPS_PER_TICK,
@@ -1578,7 +1583,16 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         waitingForCurrentPage.store(false, std::memory_order_release);
       }
     } else {
-      return;
+      const ReaderBuildWaitPlan plan = planReaderBuildWait(anchorPending, static_cast<int>(section->pageCount));
+      if (!plan.renderWatermarkPage || section->currentPage < 0) {
+        return;
+      }
+      // Paint the last built page now and keep the turn pending: waiting for the watermark to
+      // reach a saved or turned-to page left the panel frozen on the indexing popup for seconds.
+      const int turnTarget = section->currentPage;
+      pendingResumePage = static_cast<uint16_t>(turnTarget);
+      section->currentPage = section->pageCount - 1;
+      LOG_DBG("ERS", "Turn target %d past watermark; showing page %d while indexing", turnTarget, section->currentPage);
     }
   }
   if (!pendingResumePage) {
