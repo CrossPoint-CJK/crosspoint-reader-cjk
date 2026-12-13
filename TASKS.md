@@ -145,3 +145,9 @@ dev-2 把改动前后各构建一次对比：**固件 Flash 字节完全相同�
 - `prewarmStyle` 现有行为是全有或全无；改为：先按当前码点集算 mini bitmap 大小，若超过可用连续块（留 ≥8 KB 安全余量），按码点顺序截断到能放下的数量，只预取这批字形，返回成功 + 报告未预取数；后续缺的字形继续走 overflow。
 - 完成标准：真机同一本书翻 20 页，`prewarm unavailable` 次数下降（基线 10/10）、`Page render` 总耗时不升、`MaxAlloc` 不低于基线；主机测试覆盖“预算不足时截断”的分支；`pio run -e default` 通过。
 - 依赖：T12。改动文件：`lib/EpdFont/SdCardFont.cpp`、`test/`。
+
+## T6 量测口径修正（真机）
+
+- 翻页间隔必须大于渲染时间，否则每次渲染被下一键打断（`lock.isStale()` 提前 return），只会出现 `Interactive page render (generation N)`，拿不到结尾的 `Page render: prewarm=… total=…`。基线口径：`--inter-key-ms 6000`，≥4 条 `total=` 样本。
+- 中文书之间堆占用差异大：同一固件、不同书，`Min Free` 观测到 7,716 B 与 4,792 B，`MaxAlloc` 10,740–11,252 B。基线必须注明书名/页序。
+- 基线数据：5 次按键 → 3 次交互渲染，3/3 `prewarm unavailable`；`buildAdvanceTable` 与 `mini bitmap` 分配失败每页都发生。
