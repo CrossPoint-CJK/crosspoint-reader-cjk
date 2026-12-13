@@ -27,6 +27,7 @@ import re
 import sys
 import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,19 @@ INTERACTIVE = re.compile(r"\[ERS\]\s+Interactive page render")
 BOOK = re.compile(r"\[HOME\] Opening recent book: (.*)")
 VERSION = re.compile(r"Starting CrossPoint version (.*)")
 GENERATION = re.compile(r"Interactive page render \(generation (\d+)\)")
+
+
+@dataclass(frozen=True)
+class LogLine:
+    """One parsed log line plus the render generation in effect when it arrived.
+
+    The generation travels with the line so a caller can never be handed a line that
+    belongs to an older render just because a newer render had started elsewhere in
+    the same batch.
+    """
+
+    text: str
+    generation: int
 
 
 class FrameReader:
@@ -53,7 +67,7 @@ class FrameReader:
 
     def __init__(self):
         self.buffer = bytearray()
-        self.lines: deque[str] = deque()
+        self.lines: deque[LogLine] = deque()
         self.frames: deque[bytes] = deque()
         self.errors: deque[str] = deque()
         self.bytes_fed = 0
@@ -76,7 +90,8 @@ class FrameReader:
         match = GENERATION.search(text)
         if match:
             self.max_generation_seen = max(self.max_generation_seen, int(match.group(1)))
-        self.lines.append(text)
+        # Lines without their own generation belong to whatever render is in effect.
+        self.lines.append(LogLine(text, self.max_generation_seen))
 
     def _drain_lines(self, limit: int) -> None:
         """Parse complete lines that end before `limit`, leaving the rest buffered."""
@@ -141,13 +156,18 @@ class FrameReader:
                 self._payload_size = -1
 
     # -- consumption ---------------------------------------------------------
-    def take_line(self, predicate, above_generation: int | None = None) -> str | None:
-        """Match queued lines; with a floor, only after a strictly newer render appeared."""
+    def take_line(self, predicate, above_generation: int | None = None) -> LogLine | None:
+        """Match queued lines, gated on each line's own generation.
+
+        A floor of N only accepts lines that arrived while generation N+1 or later was in
+        effect, so a batch that mixes an old render's start and completion with a new
+        render's start can never hand the old lines to the new turn.
+        """
         while self.lines:
             line = self.lines.popleft()
-            if above_generation is not None and self.max_generation_seen <= above_generation:
+            if above_generation is not None and line.generation <= above_generation:
                 continue
-            if predicate(line):
+            if predicate(line.text):
                 return line
         return None
 
@@ -208,7 +228,7 @@ class Device:
                     f"(no {quiet:.2f}s of quiet); refusing to record this page")
 
     def wait_for(self, predicate, timeout: float, description: str,
-                 above_generation: int | None = None) -> str:
+                 above_generation: int | None = None) -> LogLine:
         """Match only data that arrives after this call; old lines can never satisfy it."""
         deadline = time.monotonic() + timeout
         recent: deque[str] = deque(maxlen=20)
@@ -219,8 +239,8 @@ class Device:
             line = self.reader.take_line(predicate, above_generation)
             if line is not None:
                 return line
-            while (extra := self.reader.take_line(lambda _line: True)) is not None:
-                recent.append(extra)
+            while (extra := self.reader.take_line(lambda _text: True)) is not None:
+                recent.append(extra.text)
         raise RuntimeError(f"timeout waiting for {description} (generation floor {above_generation}); "
                            "recent lines:\n" + "\n".join(recent))
 
@@ -246,10 +266,10 @@ def capture(args: argparse.Namespace) -> dict:
     device = Device(args.port)
     try:
         device.open(reset=not args.no_reset)
-        version = device.wait_for(lambda line: VERSION.search(line), 12, "firmware version")
+        version = device.wait_for(lambda text: VERSION.search(text), 12, "firmware version")
         device.pump(4)
         device.send("CMD:INPUT:CONFIRM:TAP")
-        book_line = device.wait_for(lambda line: BOOK.search(line) or "[SCT]" in line, 8, "book opening")
+        book_line = device.wait_for(lambda text: BOOK.search(text) or "[SCT]" in text, 8, "book opening")
         device.pump(3)
 
         pages = []
@@ -260,14 +280,15 @@ def capture(args: argparse.Namespace) -> dict:
             baseline = device.reader.max_generation_seen
             bytes_before = device.reader.bytes_fed
             device.send("CMD:INPUT:RIGHT:TAP")
-            device.wait_for(lambda line: INTERACTIVE.search(line), 30, f"render start {index + 1}",
+            start = device.wait_for(lambda text: INTERACTIVE.search(text), 30, f"render start {index + 1}",
+                                    above_generation=baseline)
+            device.wait_for(lambda text: PAGE_RENDER.search(text), 30, f"page render {index + 1}",
                             above_generation=baseline)
-            device.wait_for(lambda line: PAGE_RENDER.search(line), 30, f"page render {index + 1}")
             device.pump(args.settle)
             frame = device.screenshot()
             pages.append({
                 "page": index + 1,
-                "generation": device.reader.max_generation_seen,
+                "generation": start.generation,
                 "generation_baseline": baseline,
                 "bytes_before_turn": bytes_before,
                 "bytes_after_capture": device.reader.bytes_fed,
@@ -277,10 +298,10 @@ def capture(args: argparse.Namespace) -> dict:
             })
             print(f"page {index + 1}: generation {pages[-1]['generation']} ({len(frame)} B) "
                   f"sha256={pages[-1]['sha256'][:16]}", flush=True)
-        match = BOOK.search(book_line)
+        match = BOOK.search(book_line.text)
         return {
-            "firmware": VERSION.search(version).group(1),
-            "book": match.group(1) if match else book_line,
+            "firmware": VERSION.search(version.text).group(1),
+            "book": match.group(1) if match else book_line.text,
             "pages": pages,
         }
     finally:

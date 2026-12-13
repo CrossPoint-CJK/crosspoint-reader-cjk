@@ -70,8 +70,8 @@ def check_accepted(module, label: str, data: bytes, chunks: list[int], frame: by
     if reader.errors:
         raise AssertionError(f"{label}: unexpected framing error {reader.errors[0]}")
     lines = []
-    while (line := reader.take_line(lambda _line: True)) is not None:
-        lines.append(line)
+    while (line := reader.take_line(lambda _text: True)) is not None:
+        lines.append(line.text)
     if "[MAIN] boot" not in " ".join(lines):
         raise AssertionError(f"{label}: log line before the frame was lost")
     if not any("Page render" in line for line in lines):
@@ -118,7 +118,7 @@ def check_generation_floor(module) -> None:
 
     # A render left over from the previous turn must not satisfy the new one.
     reader.feed(b"[950] [DBG] [ERS] Page render: prewarm=1ms total=2ms\n")
-    if reader.take_line(lambda line: module.PAGE_RENDER.search(line), above_generation=baseline) is not None:
+    if reader.take_line(lambda text: module.PAGE_RENDER.search(text), above_generation=baseline) is not None:
         raise AssertionError("a stale page-render line satisfied the new turn")
 
     # settle() parses lines and drops them, but the high-water mark must still rise.
@@ -126,20 +126,45 @@ def check_generation_floor(module) -> None:
     reader.discard_pending()
     if reader.max_generation_seen != 7:
         raise AssertionError(f"settle must keep the generation 7 it saw, got {reader.max_generation_seen}")
-    if (reader.take_line(lambda line: module.INTERACTIVE.search(line), above_generation=6)) is not None:
+    if (reader.take_line(lambda text: module.INTERACTIVE.search(text), above_generation=6)) is not None:
         raise AssertionError("a line discarded by settle was served later")
 
     # The new floor is 7, so only an even newer render may start the turn.
     reader.feed(b"[970] [DBG] [ERS] Page render: prewarm=1ms total=2ms\n")
-    if reader.take_line(lambda line: module.PAGE_RENDER.search(line), above_generation=7) is not None:
+    if reader.take_line(lambda text: module.PAGE_RENDER.search(text), above_generation=7) is not None:
         raise AssertionError("generation 7 page render should not satisfy a turn after baseline 7")
     reader.feed(b"[980] [DBG] [ERS] Interactive page render (generation 8)\n")
-    if reader.take_line(lambda line: module.INTERACTIVE.search(line), above_generation=7) is None:
+    start = reader.take_line(lambda text: module.INTERACTIVE.search(text), above_generation=7)
+    if start is None or start.generation != 8:
         raise AssertionError("generation 8 did not unlock the turn")
     reader.feed(b"[990] [DBG] [ERS] Page render: prewarm=1ms total=3ms\n")
-    if reader.take_line(lambda line: module.PAGE_RENDER.search(line), above_generation=7) is None:
+    if reader.take_line(lambda text: module.PAGE_RENDER.search(text), above_generation=7) is None:
         raise AssertionError("the fresh page render was not accepted")
     print("generation floor: stale renders rejected, settle() raises the baseline to the newest seen")
+
+
+def check_batch_mixes_old_and_new(module) -> None:
+    """One batch: old render start, old render completion, new render start.
+
+    The old completion belongs to generation 7, so neither of the two waits may return it
+    just because generation 8 is the highest value anywhere in the batch.
+    """
+    reader = module.FrameReader()
+    reader.feed(b"[100] [DBG] [ERS] Interactive page render (generation 7)\n")
+    baseline = reader.max_generation_seen
+    reader.feed(b"[110] [DBG] [ERS] Interactive page render (generation 7)\n"
+                b"[120] [DBG] [ERS] Page render: prewarm=1ms total=2ms\n"
+                b"[130] [DBG] [ERS] Interactive page render (generation 8)\n")
+    start = reader.take_line(lambda text: module.INTERACTIVE.search(text), above_generation=baseline)
+    if start is None or start.generation != 8:
+        raise AssertionError(f"the turn opened on generation {None if start is None else start.generation}")
+    if (stale := reader.take_line(lambda text: module.PAGE_RENDER.search(text), above_generation=baseline)) is not None:
+        raise AssertionError(f"the old completion line was credited to this turn: {stale.text!r}")
+    reader.feed(b"[140] [DBG] [ERS] Page render: prewarm=1ms total=3ms\n")
+    fresh = reader.take_line(lambda text: module.PAGE_RENDER.search(text), above_generation=baseline)
+    if fresh is None or fresh.generation != 8:
+        raise AssertionError("the new completion line was not accepted")
+    print("mixed batch: old start/completion rejected, only the generation 8 lines open and close the turn")
 
 
 def check_busy_stream(module) -> None:
@@ -184,6 +209,7 @@ def main() -> None:
     check_marker_inside_payload(module)
     check_short_frame(module)
     check_generation_floor(module)
+    check_batch_mixes_old_and_new(module)
     check_busy_stream(module)
     check_frames_not_reused(module)
     print("SERIAL_FRAME_FRAMING_OK")
