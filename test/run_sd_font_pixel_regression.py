@@ -13,8 +13,11 @@ Only the device produces these frames: the bytes come from the real framebuffer 
 GfxRenderer built from SdCardFont data, so a missing or wrong glyph shows up as a hash
 mismatch on the page that drew it. Nothing here models the renderer.
 
-The framing that splits log lines from the raw screenshot payload lives in FrameReader
-and is covered offline by test/run_serial_frame_framing_test.py.
+Frame boundaries are handled as bytes, never as lines: the header announces an exact
+payload length, the payload is taken by that length alone (a literal marker inside a
+frame is just data), and the closing marker must start immediately after it. Log lines
+are only parsed in the gaps before a header. The framing and page gating are covered
+offline by test/run_serial_frame_framing_test.py.
 """
 
 import argparse
@@ -28,28 +31,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test" / "sd_font_pixel_fixture.json"
-SCREENSHOT_MARKER = b"SCREENSHOT_START:"
-SCREENSHOT_END = b"SCREENSHOT_END"
 PAGE_RENDER = re.compile(r"\[ERS\]\s+Page render")
 INTERACTIVE = re.compile(r"\[ERS\]\s+Interactive page render")
 BOOK = re.compile(r"\[HOME\] Opening recent book: (.*)")
 VERSION = re.compile(r"Starting CrossPoint version (.*)")
+GENERATION = re.compile(r"Interactive page render \(generation (\d+)\)")
 
 
 class FrameReader:
-    """Splits a serial byte stream into log lines and whole screenshot payloads.
+    """Byte-exact splitter for the log + screenshot stream.
 
-    `SCREENSHOT_START:<n>` announces exactly n raw bytes; everything else is line
-    oriented. Markers stay visible as lines, the payload is handed over as one object,
-    and a payload is only accepted after the declared length AND the closing marker are
-    both seen -- a short frame must fail instead of silently eating the marker.
-
-    Lines queue up until a caller takes them; `take_line()` only ever matches what is
-    already queued, and `drain()` is how the caller throws away everything that arrived
-    before a new page turn.
+    `SCREENSHOT_START:<n>\\n` announces exactly n raw bytes. Everything before a header
+    is line oriented; the payload is sliced by n alone and must be followed by
+    `SCREENSHOT_END`. `max_generation_seen` is a high-water mark updated by every parsed
+    line, including the ones a caller discards, so a page turn can require a strictly
+    newer render.
     """
 
-    GENERATION = re.compile(r"Interactive page render \(generation (\d+)\)")
+    HEADER = b"SCREENSHOT_START:"
+    END = b"SCREENSHOT_END"
 
     def __init__(self):
         self.buffer = bytearray()
@@ -57,16 +57,37 @@ class FrameReader:
         self.frames: deque[bytes] = deque()
         self.errors: deque[str] = deque()
         self.bytes_fed = 0
-        self.generation = 0
+        self.max_generation_seen = 0
         self._payload_size = -1
         self._payload = bytearray()
 
+    # -- input ---------------------------------------------------------------
     def feed(self, chunk: bytes) -> None:
         if not chunk:
             return
         self.bytes_fed += len(chunk)
         self.buffer.extend(chunk)
         self._consume()
+
+    # -- parsing -------------------------------------------------------------
+    def _push_line(self, text: str) -> None:
+        if not text:
+            return
+        match = GENERATION.search(text)
+        if match:
+            self.max_generation_seen = max(self.max_generation_seen, int(match.group(1)))
+        self.lines.append(text)
+
+    def _drain_lines(self, limit: int) -> None:
+        """Parse complete lines that end before `limit`, leaving the rest buffered."""
+        while True:
+            end = self.buffer.find(b"\n")
+            if end < 0 or end > limit:
+                return
+            text = self.buffer[:end].decode("utf-8", errors="replace").rstrip("\r")
+            del self.buffer[: end + 1]
+            limit -= end + 1
+            self._push_line(text)
 
     def _framing_error(self, message: str) -> None:
         self.errors.append(message)
@@ -78,61 +99,53 @@ class FrameReader:
             if self._payload_size >= 0:
                 need = self._payload_size - len(self._payload)
                 if need > 0:
-                    # A payload that begins with the closing marker means the declared
-                    # length is wrong; take it as a framing error instead of stealing 'S'.
-                    if self.buffer.startswith(SCREENSHOT_END):
-                        self._framing_error(
-                            f"frame truncated: {len(self._payload)} of {self._payload_size} declared bytes, "
-                            f"end marker found early")
-                        continue
                     take = min(need, len(self.buffer))
                     self._payload.extend(self.buffer[:take])
                     del self.buffer[:take]
-                    if need > take:
+                    if len(self._payload) < self._payload_size:
                         return
-                if self.buffer.startswith(b"\r\n"):
-                    del self.buffer[:2]
-                elif self.buffer.startswith(b"\n"):
-                    del self.buffer[:1]
-                if not self.buffer.startswith(SCREENSHOT_END):
+                # Payload is complete. The marker has to start at this exact byte, but
+                # give it time to arrive across chunks before judging it.
+                if len(self.buffer) < len(self.END):
+                    return
+                if not self.buffer.startswith(self.END):
                     self._framing_error(
-                        f"frame of {self._payload_size} declared bytes has no closing marker "
+                        f"frame of {self._payload_size} declared bytes is not followed by SCREENSHOT_END "
                         f"(next bytes: {bytes(self.buffer[:16])!r})")
                     continue
+                del self.buffer[: len(self.END)]
                 self.frames.append(bytes(self._payload))
                 self._payload = bytearray()
                 self._payload_size = -1
                 continue
-            marker = self.buffer.find(SCREENSHOT_MARKER)
-            line_end = self.buffer.find(b"\n")
-            if marker >= 0 and (line_end < 0 or marker < line_end):
-                if line_end < 0:
-                    return
-                text = self.buffer[:line_end].decode("utf-8", errors="replace").rstrip("\r")
-                del self.buffer[: line_end + 1]
-                self.lines.append(text)
-                try:
-                    self._payload_size = int(text[len(SCREENSHOT_MARKER) :].strip())
-                except ValueError:
-                    self._payload_size = -1
-                continue
-            if line_end < 0:
-                return
-            text = self.buffer[:line_end].decode("utf-8", errors="replace").rstrip("\r")
-            del self.buffer[: line_end + 1]
-            if text:
-                self.lines.append(text)
 
-    def take_line(self, predicate, min_generation: int | None = None) -> str | None:
-        """Match only lines that are already queued; stale renders can never satisfy it."""
+            header = self.buffer.find(self.HEADER)
+            if header < 0:
+                # Consume every complete line; a partial line (possibly the start of a
+                # split header) simply stays buffered until the rest arrives.
+                self._drain_lines(len(self.buffer))
+                return
+            self._drain_lines(header)
+            header = self.buffer.find(self.HEADER)
+            if header != 0:
+                return
+            end = self.buffer.find(b"\n")
+            if end < 0:
+                return  # header still incomplete; wait for the rest
+            raw = bytes(self.buffer[:end])
+            del self.buffer[: end + 1]
+            self._push_line(raw.decode("utf-8", errors="replace").rstrip("\r"))
+            try:
+                self._payload_size = int(raw[len(self.HEADER) :].strip())
+            except ValueError:
+                self._payload_size = -1
+
+    # -- consumption ---------------------------------------------------------
+    def take_line(self, predicate, above_generation: int | None = None) -> str | None:
+        """Match queued lines; with a floor, only after a strictly newer render appeared."""
         while self.lines:
             line = self.lines.popleft()
-            match = self.GENERATION.search(line)
-            if match:
-                self.generation = max(self.generation, int(match.group(1)))
-            # The floor applies to the high-water generation, so a page-render line
-            # that arrived before the new render started can never satisfy a turn.
-            if min_generation is not None and self.generation < min_generation:
+            if above_generation is not None and self.max_generation_seen <= above_generation:
                 continue
             if predicate(line):
                 return line
@@ -142,10 +155,11 @@ class FrameReader:
         return self.frames.popleft() if self.frames else None
 
     def discard_pending(self) -> None:
-        """Drop everything queued so far; the generation high-water mark is kept."""
+        """Drop queued lines, frames and errors; the generation high-water mark survives."""
         self.lines.clear()
         self.frames.clear()
         self.errors.clear()
+
 
 class Device:
     def __init__(self, port: str):
@@ -172,32 +186,42 @@ class Device:
                 self.reader.feed(chunk)
 
     def settle(self, quiet: float = 0.35, limit: float = 8.0) -> None:
-        """Read until the link goes quiet, then throw away everything that arrived."""
-        deadline = time.monotonic() + limit
-        last_data = time.monotonic()
-        while time.monotonic() < deadline:
+        """Wait for the link to go quiet, then drop everything that arrived.
+
+        A stream that never goes quiet is an error: better to record nothing than to
+        attribute an unknown page to this turn.
+        """
+        started = time.monotonic()
+        last_data = started
+        while True:
             before = self.reader.bytes_fed
             self.pump(0.06)
+            now = time.monotonic()
             if self.reader.bytes_fed != before:
-                last_data = time.monotonic()
-            elif time.monotonic() - last_data >= quiet:
-                break
-        self.reader.discard_pending()
+                last_data = now
+            elif now - last_data >= quiet:
+                self.reader.discard_pending()
+                return
+            if now - started >= limit:
+                raise RuntimeError(
+                    f"settle timeout: stream still busy after {limit:.1f}s "
+                    f"(no {quiet:.2f}s of quiet); refusing to record this page")
 
-    def wait_for(self, predicate, timeout: float, description: str, min_generation: int | None = None) -> str:
-        """Match only data that arrives after this call; stale log lines can never satisfy it."""
+    def wait_for(self, predicate, timeout: float, description: str,
+                 above_generation: int | None = None) -> str:
+        """Match only data that arrives after this call; old lines can never satisfy it."""
         deadline = time.monotonic() + timeout
         recent: deque[str] = deque(maxlen=20)
         while time.monotonic() < deadline:
             if self.reader.errors:
                 raise RuntimeError(self.reader.errors.popleft())
             self.pump(0.2)
-            line = self.reader.take_line(predicate, min_generation)
+            line = self.reader.take_line(predicate, above_generation)
             if line is not None:
                 return line
             while (extra := self.reader.take_line(lambda _line: True)) is not None:
                 recent.append(extra)
-        raise RuntimeError(f"timeout waiting for {description} (generation floor {min_generation}); "
+        raise RuntimeError(f"timeout waiting for {description} (generation floor {above_generation}); "
                            "recent lines:\n" + "\n".join(recent))
 
     def send(self, command: str) -> None:
@@ -230,20 +254,20 @@ def capture(args: argparse.Namespace) -> dict:
 
         pages = []
         for index in range(args.pages):
-            # Nothing that arrived before this turn may satisfy it: clear the queues,
-            # then require a render generation above the high-water mark we saw so far.
+            # Nothing parsed before this turn may satisfy it: settle() drops the queues
+            # but keeps the generation high-water mark, which becomes the floor.
             device.settle()
-            baseline = device.reader.generation
+            baseline = device.reader.max_generation_seen
             bytes_before = device.reader.bytes_fed
             device.send("CMD:INPUT:RIGHT:TAP")
             device.wait_for(lambda line: INTERACTIVE.search(line), 30, f"render start {index + 1}",
-                            min_generation=baseline + 1)
+                            above_generation=baseline)
             device.wait_for(lambda line: PAGE_RENDER.search(line), 30, f"page render {index + 1}")
             device.pump(args.settle)
             frame = device.screenshot()
             pages.append({
                 "page": index + 1,
-                "generation": device.reader.generation,
+                "generation": device.reader.max_generation_seen,
                 "generation_baseline": baseline,
                 "bytes_before_turn": bytes_before,
                 "bytes_after_capture": device.reader.bytes_fed,
