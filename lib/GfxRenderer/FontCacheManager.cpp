@@ -75,7 +75,11 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
     sdScan_.append(text, styleBit);
     return;
   }
-  scanGroups_.append(text, fontId, styleBit);
+  if (!scanGroups_.append(text, fontId, styleBit) && !scanGroups_.overflowed) {
+    // One line per scan: a font that never gets a slot skips prewarm entirely.
+    scanGroups_.overflowed = true;
+    LOG_ERR("FCM", "SD font %d has no scan slot; skipping prewarm", fontId);
+  }
 }
 
 // --- PrewarmScope implementation ---
