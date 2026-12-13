@@ -52,6 +52,11 @@ class SdCardFont {
   int prewarm(const char* utf8Text, uint8_t styleMask = 0x0F, bool metadataOnly = false,
               CancellationCallback isCancelled = nullptr, const void* cancellationContext = nullptr);
 
+  // The buffer holds cpCount unique entries; append replacement/ligatures up to capacity and sort in place.
+  int prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepointCapacity, uint8_t styleMask = 0x0F,
+              bool metadataOnly = false, CancellationCallback isCancelled = nullptr,
+              const void* cancellationContext = nullptr);
+
   // Build a compact advance-only table for layout measurement.
   // Extracts ALL unique codepoints from words (no MAX_PAGE_GLYPHS cap),
   // batch-reads advanceX from SD, stores in a sorted per-style table.
