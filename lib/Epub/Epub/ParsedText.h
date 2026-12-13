@@ -32,6 +32,11 @@ class ParsedText {
   uint8_t wordSpacingPercent = 100;
   bool isNaturalAlign;
   bool hasRtlWord;
+  // Set once a token growth request could not be satisfied from the largest free
+  // block. The paragraph keeps its already-parsed tokens and drops the rest instead
+  // of letting std::vector reserve abort the firmware under -fno-exceptions.
+  bool tokenCapacityExhausted_ = false;
+  uint32_t tokenCapacityDrops_ = 0;
   std::vector<std::string> reorderedWordsScratch;
   std::vector<EpdFontFamily::Style> reorderedStylesScratch;
   std::vector<uint16_t> reorderedWidthsScratch;

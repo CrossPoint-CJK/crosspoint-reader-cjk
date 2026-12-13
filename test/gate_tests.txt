@@ -60,6 +60,7 @@ run_text_fallback_scale_test.py
 run_text_settings_filtered_language_build_test.py
 run_text_spacing_contract_test.py
 run_text_spacing_test.py
+run_token_capacity_guard_test.py
 run_web_navigation_test.py
 run_webserver_low_memory_test.py
 run_wifi_api_streaming_test.py
