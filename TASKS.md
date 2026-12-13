@@ -445,3 +445,12 @@ total 中位 4.3 s   MinFree 1344 B   MaxAlloc 3828 B   abort 1 次
 `ParsedText:620` → `:411` → `:162` → `SdCardFont::prewarmStyle` → `Section::loadPage/PageLine::deserialize`。
 
 **结论**：不是单点 bug，而是中文密排 + 12pt + SD 字体的瞬时峰值超过可用堆。建议下一轮优先做**降峰值**的产品级方案（密集中文页自动降字号 / 单段字数上限 / 低内存显式提示），而不是继续在分配层逐个打补丁。
+
+## 崩点 #6（T28+T30 合并后实测，2026-12-14）
+
+```
+Section::loadPage → PageLine::deserialize → make_unique<uint8_t[]>
+MinFree 1048 / MaxAlloc 2548   → abort 1 次 / 24 页
+```
+
+T28（`1ffeed68`）+ T30（`8a808266`）合并后仍在第 6 处崩，`[PTX]` 守卫未触发（说明布局层准入已够用），崩点在页反序列化的缓冲区分配。这一类只有 T31 的全局 OOM 安全网能兜住。
