@@ -223,3 +223,10 @@ ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
 - 风险：不同环境的 `custom_i18n_languages` 会让 `scripts/gen_builtin_cjk_font.py` **就地重写**受版本控制的 `cjk_ui_font_*.h`；本轮改了字表与渲染路径，但目前只验过 `default`/`device_test`。
 - 做法：依次构建 `gh_release`、`gh_release_tc`、`slim`、`sticky`，逐项记录成功/失败、耗时、Flash/RAM；每个环境后检查 `git status --short lib/GfxRenderer/`；全部跑完后 `python3 scripts/gen_builtin_cjk_font.py` 复位，再跑 `check_cjk_ui_font_charset.py` 确认 1021×6 与工作区干净。
 - 完成标准：四个环境逐项表 + 复位前后 charset 输出 + `run_gate.py --fast` 通过；失败则原文回报 BLOCKED，不改产品代码。
+
+### T18 扫描槽溢出日志要反映全部被跳过的字体
+
+- 来源：T9 终审的待修项（`FontCacheManager.cpp:78-82`）。当前只在第一个无槽字体时打一次日志，后续被跳过的 fontId 完全没有记录。
+- 做法：一次扫描内累计被跳过的字体（数量或 ID 列表），在 `endScanAndPrewarm` 结束前打一次汇总日志；不要每字一行，也不要每个字体一行。
+- 完成标准：同一 scope 内溢出的 E、F、G 都在那一条日志里被计入（新增用例断言日志内容包含被跳过数量）；`run_gate.py` 全量通过。
+- 依赖：T9（已合并）。改动文件：`lib/GfxRenderer/FontCacheManager.cpp`、`test/cjk_codepoint_scan/*`。
