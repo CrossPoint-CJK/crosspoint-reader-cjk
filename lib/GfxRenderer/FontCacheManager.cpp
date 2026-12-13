@@ -119,16 +119,17 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
         manager_->prewarmCache(group.fontId, group.text.c_str(), group.styleMask, isCancelled, cancellationContext);
     completed = ok && completed;
   }
-  if (const auto& groups = manager_->scanGroups_; groups.skippedCount > 0) {
-    char ids[48];
+  if (const auto& groups = manager_->scanGroups_; groups.skippedTotal > 0) {
+    char ids[64];
     int used = 0;
-    for (uint8_t i = 0; i < groups.skippedCount && used < 32; i++) {
-      const int written = snprintf(ids + used, sizeof(ids) - used, " %d", groups.skippedFonts[i]);
+    uint8_t shown = 0;
+    for (; shown < groups.skippedTracked && shown < CjkScanTextGroups::MAX_DISPLAYED; shown++) {
+      const int written = snprintf(ids + used, sizeof(ids) - used, " %d", groups.skippedFonts[shown]);
       if (written <= 0) break;
       used += written;
     }
-    LOG_ERR("FCM", "SD scan skipped %u font(s) without a scan slot:%s%s", groups.skippedCount, ids,
-            groups.skippedMore ? " (+more)" : "");
+    LOG_ERR("FCM", "SD scan skipped %u font(s) without a scan slot:%s%s", groups.skippedTotal, ids,
+            groups.skippedTotal > shown ? " (+more)" : "");
   }
   manager_->scanGroups_.release();
   return completed;

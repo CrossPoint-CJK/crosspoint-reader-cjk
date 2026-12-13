@@ -4,6 +4,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -19,9 +20,7 @@ constexpr int SD_ID = -37;
 constexpr int SD_ID_B = -38;
 constexpr int SD_ID_C = -39;
 constexpr int SD_ID_D = -40;
-constexpr int SD_ID_E = -41;
-constexpr int SD_ID_F = -42;
-constexpr int SD_ID_G = -43;
+constexpr int SD_ID_SKIP = -41;
 constexpr uint32_t LIMIT = SdCardFont::MAX_PAGE_GLYPHS;
 static_assert(LIMIT == 512);
 constexpr uint8_t REGULAR_BIT = 1;
@@ -227,15 +226,11 @@ int main() {
   std::printf("mixed scope array=%d compressed=%d text=%s\n", arrayCalls, compressedCalls, compressedText.c_str());
   assert(compressedText == "AABB");
 
-  // Seven SD fonts: the last three have no slot and appear once in the summary log.
-  SdCardFont fontC;
-  SdCardFont fontD;
-  SdCardFont fontE;
-  SdCardFont fontF;
-  SdCardFont fontG;
-  const std::map<int, SdCardFont*> allSdFonts{{SD_ID, &font},    {SD_ID_B, &secondFont}, {SD_ID_C, &fontC},
-                                              {SD_ID_D, &fontD}, {SD_ID_E, &fontE},      {SD_ID_F, &fontF},
-                                              {SD_ID_G, &fontG}};
+  // Sixteen SD fonts: four warm, the other twelve are counted but only eight IDs are shown.
+  std::array<SdCardFont, 15> extraFonts;
+  std::map<int, SdCardFont*> allSdFonts{
+      {SD_ID, &font}, {SD_ID_B, &extraFonts[0]}, {SD_ID_C, &extraFonts[1]}, {SD_ID_D, &extraFonts[2]}};
+  for (int i = 3; i < 15; i++) allSdFonts[SD_ID_SKIP - (i - 3)] = &extraFonts[i];
   FontCacheManager wide(fonts, allSdFonts);
   FontDecompressor wideDecompressor;
   wide.setFontDecompressor(&wideDecompressor);
@@ -249,26 +244,23 @@ int main() {
     wide.recordText("一", SD_ID_B, EpdFontFamily::REGULAR);
     wide.recordText("丁", SD_ID_C, EpdFontFamily::REGULAR);
     wide.recordText("七", SD_ID_D, EpdFontFamily::REGULAR);
-    wide.recordText("万", SD_ID_E, EpdFontFamily::REGULAR);
-    wide.recordText("丈", SD_ID_F, EpdFontFamily::REGULAR);
-    wide.recordText("三", SD_ID_G, EpdFontFamily::REGULAR);
+    for (int i = 3; i < 15; i++) wide.recordText("字", SD_ID_SKIP - (i - 3), EpdFontFamily::REGULAR);
     assert(scope.endScanAndPrewarm());
   }
   const auto& cpsA = arrayCodepoints[&font];
-  std::printf("seven-SD A=%s B=%s C=%s D=%s E=%s F=%s G=%s log=%d: %s", describe(cpsA).c_str(),
-              utf8Text[&secondFont].c_str(), utf8Text[&fontC].c_str(), utf8Text[&fontD].c_str(),
-              utf8Text[&fontE].c_str(), utf8Text[&fontF].c_str(), utf8Text[&fontG].c_str(), cjkScanLogLines(),
+  std::printf("wide-SD A=%s B=%s C=%s D=%s log=%d: %s", describe(cpsA).c_str(), utf8Text[&extraFonts[0]].c_str(),
+              utf8Text[&extraFonts[1]].c_str(), utf8Text[&extraFonts[2]].c_str(), cjkScanLogLines(),
               cjkScanLog().c_str());
   assert(cpsA.size() == 1 && cpsA[0] == 0x4E2D);
-  assert(utf8Text[&secondFont] == "一" && utf8Text[&fontC] == "丁" && utf8Text[&fontD] == "七");
-  assert(utf8Text[&fontE].empty() && arrayCodepoints[&fontE].empty());
-  assert(utf8Text[&fontF].empty() && utf8Text[&fontG].empty());
-  for (const auto& [id, text] : utf8Text) {
-    assert(text.find("万") == std::string::npos && text.find("丈") == std::string::npos);
-    assert(text.find("三") == std::string::npos);
+  assert(utf8Text[&extraFonts[0]] == "一" && utf8Text[&extraFonts[1]] == "丁" && utf8Text[&extraFonts[2]] == "七");
+  for (int i = 3; i < 15; i++) {
+    assert(utf8Text[&extraFonts[i]].empty() && arrayCodepoints[&extraFonts[i]].empty());
   }
   assert(cjkScanLogLines() == 1);
-  assert(cjkScanLog().find("skipped 3 font(s)") != std::string::npos);
-  assert(cjkScanLog().find("-41") != std::string::npos && cjkScanLog().find("-42") != std::string::npos);
-  assert(cjkScanLog().find("-43") != std::string::npos);
+  assert(cjkScanLog().find("skipped 12 font(s)") != std::string::npos);
+  for (int id = SD_ID_SKIP; id > SD_ID_SKIP - 8; id--) {
+    assert(cjkScanLog().find(std::to_string(id)) != std::string::npos);
+  }
+  assert(cjkScanLog().find(std::to_string(SD_ID_SKIP - 8)) == std::string::npos);
+  assert(cjkScanLog().find("(+more)") != std::string::npos);
 }
