@@ -1,0 +1,4 @@
+# Local, gitignored files a new worktree needs for verify.
+# Cindy copies these into the worktree; nothing here is committed content.
+# pio itself is resolved by test/run_gate.py from the main checkout (.venv) or PATH.
+platformio.local.ini
