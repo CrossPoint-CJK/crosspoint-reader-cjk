@@ -981,6 +981,15 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
       codepointCapacity > MAX_PAGE_GLYPHS) {
     return PREWARM_FAILED;
   }
+  // Prewarm allocates a glyph arena plus kern tables. Under a drained heap the storage
+  // layer's own allocations can throw, which aborts a -fno-exceptions build, so refuse
+  // up front: the caller falls back to per-glyph overflow rendering.
+  const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (maxBlock < PREWARM_MIN_HEAP_BYTES) {
+    LOG_ERR("SDCF", "prewarm refused: maxAlloc=%u < %u, cp=%u", static_cast<unsigned>(maxBlock),
+            static_cast<unsigned>(PREWARM_MIN_HEAP_BYTES), cpCount);
+    return PREWARM_FAILED;
+  }
   if (cancellationRequested(isCancelled, cancellationContext)) return PREWARM_CANCELLED;
   styleMask = resolveStyleMask(styleMask);
   if (styleMask == 0) return 0;
