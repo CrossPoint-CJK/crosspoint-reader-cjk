@@ -21,6 +21,10 @@ class FontCacheManager {
   bool prewarmCache(int fontId, const char* utf8Text, uint8_t styleMask = 0x0F,
                     bool (*isCancelled)(const void*) = nullptr, const void* cancellationContext = nullptr);
   void logStats(const char* label = "render");
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  void logOverflowStats();
+  void beginOverflowPage();
+#endif
   void resetStats();
 
   // Scan-mode API: called by GfxRenderer::drawText() during scan pass
