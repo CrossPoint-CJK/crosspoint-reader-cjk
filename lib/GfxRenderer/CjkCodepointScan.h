@@ -44,8 +44,9 @@ struct CjkCodepointScan {
 
 // Per-font UTF-8 text for every font that cannot use the resident array: each
 // needs its own text so its own prewarm receives its own codepoints.
+// One resident-array font plus MAX_GROUPS text fonts per scan.
 struct CjkScanTextGroups {
-  static constexpr uint8_t MAX_GROUPS = 4;
+  static constexpr uint8_t MAX_GROUPS = 3;
 
   struct Group {
     int fontId = -1;
@@ -55,6 +56,7 @@ struct CjkScanTextGroups {
 
   Group groups[MAX_GROUPS];
   uint8_t count = 0;
+  bool overflowed = false;
 
   void reset() {
     for (auto& g : groups) {
@@ -63,6 +65,7 @@ struct CjkScanTextGroups {
       g.text.clear();
     }
     count = 0;
+    overflowed = false;
   }
 
   // Drop the heap text too: a scanned page can hold several KB the C3 cannot spare.
@@ -71,7 +74,9 @@ struct CjkScanTextGroups {
     for (auto& g : groups) g.text.shrink_to_fit();
   }
 
-  void append(const char* text, int fontId, uint8_t styleBit) {
+  // False when every slot is taken: the caller skips that font rather than
+  // merging its codepoints into another font's prewarm.
+  bool append(const char* text, int fontId, uint8_t styleBit) {
     Group* slot = nullptr;
     for (uint8_t i = 0; i < count; i++) {
       if (groups[i].fontId == fontId) {
@@ -80,17 +85,14 @@ struct CjkScanTextGroups {
       }
     }
     if (!slot) {
-      if (count < MAX_GROUPS) {
-        slot = &groups[count++];
-        slot->fontId = fontId;
-        slot->styleMask = 0;
-        slot->text.clear();
-      } else {
-        // Overflow keeps the last font's identity; extra text only widens its prewarm.
-        slot = &groups[MAX_GROUPS - 1];
-      }
+      if (count == MAX_GROUPS) return false;
+      slot = &groups[count++];
+      slot->fontId = fontId;
+      slot->styleMask = 0;
+      slot->text.clear();
     }
     slot->styleMask |= styleBit;
     slot->text += text;
+    return true;
   }
 };

@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
             f"-I{root / 'lib/Utf8'}",
             f"-I{root / 'lib/InflateReader'}",
             f"-I{root / 'lib/uzlib/src'}",
+            f"-I{root / 'test/cjk_codepoint_scan/stubs'}",
             f"-I{root / 'test/support/host_stubs'}",
             str(source),
             str(root / "lib/Utf8/Utf8.cpp"),
