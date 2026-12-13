@@ -35,6 +35,7 @@
 #include "MappedInputManager.h"
 #include "ProgressMapper.h"
 #include "QrDisplayActivity.h"
+#include "ReaderBuildTick.h"
 #include "ReaderBuildWaitPolicy.h"
 #include "ReaderUtils.h"
 #include "RecentBooksStore.h"
@@ -364,6 +365,7 @@ bool EpubReaderActivity::resolvePendingResumePage() {
 
   section->currentPage = targetPage;
   pendingResumePage.reset();
+  fallbackPaintedFor = -1;
   waitingForCurrentPage.store(false, std::memory_order_release);
   LOG_DBG("ERS", "Saved resume page is available: %d", targetPage);
   return true;
@@ -372,6 +374,7 @@ bool EpubReaderActivity::resolvePendingResumePage() {
 void EpubReaderActivity::resetSection() {
   waitingForCurrentPage.store(false, std::memory_order_release);
   pendingResumePage.reset();
+  fallbackPaintedFor = -1;
   section.reset();
 }
 
@@ -448,11 +451,44 @@ void EpubReaderActivity::runDeferredReaderWork() {
       // for each bounded layout slice. The e-ink panel retains the currently displayed
       // page while the storage is lent, and requestUpdate() redraws when a target arrives.
       GfxRenderer::FrameBufferLoan loan(renderer);
-      const Section::BuildResult buildResult =
-          waiting ? section->buildSomeMore(BUILD_PAGES_PER_CHUNK, FOREGROUND_BUILD_PARSE_STEPS_PER_TICK,
-                                           FOREGROUND_BUILD_PARSE_BYTES_PER_TICK, [&lock] { return lock.isStale(); })
-                  : section->buildSomeMore(BACKGROUND_BUILD_PAGES_PER_TICK, BACKGROUND_BUILD_PARSE_STEPS_PER_TICK,
-                                           BACKGROUND_BUILD_PARSE_BYTES_PER_TICK, [&lock] { return lock.isStale(); });
+      ReaderBuildTickInput tick;
+      tick.building = true;
+      tick.waiting = waiting;
+      tick.heapOk = true;  // gated above
+      tick.targetPending = waiting || !pendingAnchor.empty();
+      tick.anchorPending = !pendingAnchor.empty();
+      tick.targetPage = pendingResumePage ? static_cast<int>(*pendingResumePage) : section->currentPage;
+      tick.alreadyPainted = pendingResumePage && tick.targetPage == fallbackPaintedFor;
+      tick.displayedPage = lastPaintedPage;
+      tick.pageCount = static_cast<int>(section->pageCount);
+      tick.foregroundPages = BUILD_PAGES_PER_CHUNK;
+      tick.foregroundParseSteps = FOREGROUND_BUILD_PARSE_STEPS_PER_TICK;
+      tick.foregroundParseBytes = FOREGROUND_BUILD_PARSE_BYTES_PER_TICK;
+      tick.backgroundPages = BACKGROUND_BUILD_PAGES_PER_TICK;
+      tick.backgroundParseSteps = BACKGROUND_BUILD_PARSE_STEPS_PER_TICK;
+      tick.backgroundParseBytes = BACKGROUND_BUILD_PARSE_BYTES_PER_TICK;
+      Section::BuildResult buildResult = Section::BuildResult::Progressed;
+      runReaderBuildTick(
+          planReaderBuildTick(tick),
+          [&](const int page) {
+            // Repaint the freshest usable page before laying out more; the wanted page stays pending
+            // unless it is exactly the page being painted.
+            if (pendingResumePage && static_cast<int>(*pendingResumePage) == page) {
+              pendingResumePage.reset();
+            } else if (page != section->currentPage) {
+              pendingResumePage = static_cast<uint16_t>(section->currentPage);
+            }
+            section->currentPage = page;
+            lastPaintedPage = page;
+            fallbackPaintedFor = pendingResumePage ? static_cast<int>(*pendingResumePage) : page;
+            prioritizeNextReaderRender();
+            requestUpdate();
+          },
+          [&](const int pages, const int parseSteps, const size_t parseBytes) {
+            buildResult = section->buildSomeMore(pages, parseSteps, parseBytes, [&lock] { return lock.isStale(); });
+            return buildResult == Section::BuildResult::Progressed || buildResult == Section::BuildResult::Completed;
+          },
+          [] {});
       if (buildResult == Section::BuildResult::Cancelled || lock.isStale()) {
         return;
       }
@@ -1193,6 +1229,7 @@ void EpubReaderActivity::pageTurn(bool isForwardTurn) {
   // Once the user turns away from the temporary fallback page, their explicit
   // navigation takes precedence over the saved-page auto-resume.
   pendingResumePage.reset();
+  fallbackPaintedFor = -1;
   waitingForCurrentPage.store(false, std::memory_order_release);
 
   if (isForwardTurn) {
@@ -1591,6 +1628,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       // reach a saved or turned-to page left the panel frozen on the indexing popup for seconds.
       const int turnTarget = section->currentPage;
       pendingResumePage = static_cast<uint16_t>(turnTarget);
+      fallbackPaintedFor = turnTarget;
       section->currentPage = section->pageCount - 1;
       LOG_DBG("ERS", "Turn target %d past watermark; showing page %d while indexing", turnTarget, section->currentPage);
     }
@@ -1679,6 +1717,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     currentPageFootnotes = std::move(p->footnotes);
 
     const auto start = millis();
+    lastPaintedPage = section->currentPage;
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft,
                    lock);
     if (lock.isStale()) {

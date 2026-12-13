@@ -25,6 +25,10 @@ class EpubReaderActivity final : public Activity {
   // Progress persistence is suppressed while this is set so the fallback page does
   // not overwrite the real saved position.
   std::optional<uint16_t> pendingResumePage;
+  // Page actually painted last, so a deferred tick repaints only when the watermark advances.
+  int lastPaintedPage = -1;
+  // Pending page that already got its fallback frame; one repaint per turn, not one per page built.
+  int fallbackPaintedFor = -1;
   // Set when navigating to a footnote href with a fragment (e.g. #note1).
   // Cleared on the next render after the new section loads and resolves it to a page.
   std::string pendingAnchor;
