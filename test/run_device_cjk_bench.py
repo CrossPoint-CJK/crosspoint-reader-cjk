@@ -16,7 +16,7 @@ import serial
 MEMORY = re.compile(
     r"\[MEM\]\s+Free: (\d+) bytes, Total: \d+ bytes, Min Free: (\d+) bytes, MaxAlloc: (\d+) bytes"
 )
-LOOP = re.compile(r"\[LOOP\]\s+New max loop duration: (\d+) ms")
+CLEAR_TO_DISPLAY = re.compile(r"\[GFX\] Time = (\d+) ms from clearScreen to displayBuffer")
 RENDER = re.compile(r"\[ERS\]\s+Page render(?: \([^)]+\))?: .*?\btotal=(\d+)ms")
 
 
@@ -27,7 +27,7 @@ class Samples:
     mini_bitmap: int = 0
     codepoint_buffer: int = 0
     memory: list[tuple[int, int, int]] = field(default_factory=list)
-    loops: list[int] = field(default_factory=list)
+    clear_times: list[int] = field(default_factory=list)
     totals: list[int] = field(default_factory=list)
 
     def record(self, line: str) -> None:
@@ -41,12 +41,12 @@ class Samples:
             self.codepoint_buffer += 1
         elif match := MEMORY.search(line):
             self.memory.append(tuple(map(int, match.groups())))
-        elif match := LOOP.search(line):
-            self.loops.append(int(match[1]))
+        elif match := CLEAR_TO_DISPLAY.search(line):
+            self.clear_times.append(int(match[1]))
         elif match := RENDER.search(line):
             self.totals.append(int(match[1]))
 
-    def markdown(self, pages: int, interval_ms: int) -> str:
+    def markdown(self, pages: int, interval_ms: int, required: int) -> str:
         rows = [
             "# CJK page-turn benchmark (device_test)",
             "",
@@ -54,6 +54,7 @@ class Samples:
             "",
             "| Metric | Value |",
             "| --- | ---: |",
+            f"| Complete `total=` samples / required (60%) | {len(self.totals)} / {required} |",
             f"| Interactive page renders / requested turns | {self.renders} / {pages} |",
             f"| Prewarm unavailable / observed renders | {self.prewarm} / {self.renders} |",
             f"| MEM samples | {len(self.memory)} |",
@@ -61,10 +62,13 @@ class Samples:
         for index, label in enumerate(("Free", "Min Free", "MaxAlloc")):
             minimum = min((sample[index] for sample in self.memory), default="N/A")
             rows.append(f"| MEM {label} minimum (bytes) | {minimum} |")
-        for label, values in (("LOOP new maxima", self.loops), ("Page render total", self.totals)):
+        for label, values in (
+            ("Page render total", self.totals),
+            ("clearScreen to displayBuffer", self.clear_times),
+        ):
             rows.append(f"| {label} samples | {len(values)} |")
-            rows.append(f"| {label} maximum (ms) | {max(values, default='N/A')} |")
             rows.append(f"| {label} median (ms) | {statistics.median(values) if values else 'N/A'} |")
+            rows.append(f"| {label} maximum (ms) | {max(values, default='N/A')} |")
         rows.append(f"| SDCF mini bitmap allocation failures | {self.mini_bitmap} |")
         rows.append(f"| SDCF codepoint buffer allocation failures | {self.codepoint_buffer} |")
         return "\n".join(rows) + "\n"
@@ -113,16 +117,30 @@ def capture(port: serial.Serial, args: argparse.Namespace) -> Samples:
     for page in range(args.pages):
         port.write(b"CMD:INPUT:RIGHT:TAP\n")
         read_for(interval if page + 1 < args.pages else max(interval, 5), measure=True)
-    if not samples.renders:
-        fail("No Interactive page render observed. Check device_test and the selected EPUB.")
+    required = required_samples(args.pages)
+    if len(samples.totals) < required:
+        fail(
+            f"Not enough complete page renders: {len(samples.totals)} of {args.pages} turns reported "
+            f"`total=`, need {required} (60%). {samples.renders} render(s) started. "
+            "A stale turn (next key before the page finished) never prints total=; "
+            "raise --inter-key-ms above the single-page render time."
+        )
     return samples
+
+
+def required_samples(pages: int) -> int:
+    return (pages * 3 + 4) // 5  # ceil(60% of the requested turns)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="/dev/ttyACM0", help="USB serial port (default: /dev/ttyACM0)")
     parser.add_argument("--pages", type=int, default=20, help="number of RIGHT taps (default: 20)")
-    parser.add_argument("--inter-key-ms", type=int, default=2500, help="time between taps in ms (default: 2500)")
+    parser.add_argument(
+        "--inter-key-ms", type=int, default=6500,
+        help="time between taps in ms (default: 6500); must exceed the single-page render time "
+             "(baseline 4.7-6.3 s) or the next key makes the render stale and no total= is printed",
+    )
     parser.add_argument("--out", type=Path, help="Markdown output path (default: stdout)")
     parser.add_argument(
         "--reset", action=argparse.BooleanOptionalAction, default=True,
@@ -142,7 +160,7 @@ def main() -> int:
         print(f"Benchmark failed on {args.port}: {error}", file=sys.stderr)
         return 1
 
-    report = samples.markdown(args.pages, args.inter_key_ms)
+    report = samples.markdown(args.pages, args.inter_key_ms, required_samples(args.pages))
     if args.out is None:
         sys.stdout.write(report)
     else:
