@@ -58,6 +58,20 @@ void FontCacheManager::logStats(const char* label) {
   }
 }
 
+#if SDCF_OVERFLOW_INSTRUMENTATION
+void FontCacheManager::beginOverflowPage() {
+  for (auto& [id, font] : sdCardFonts_) {
+    font->beginOverflowPage();
+  }
+}
+
+void FontCacheManager::logOverflowStats() {
+  for (auto& [id, font] : sdCardFonts_) {
+    font->logOverflowStats(id);
+  }
+}
+#endif
+
 void FontCacheManager::resetStats() {
   if (fontDecompressor_) fontDecompressor_->resetStats();
   for (auto& [id, font] : sdCardFonts_) {
