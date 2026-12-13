@@ -61,6 +61,10 @@ class SdCardFont {
   int buildAdvanceTable(const char* utf8Text, uint8_t styleMask = 0x0F, const char* extraText = nullptr);
   int buildAdvanceTable(const std::vector<std::string>& words, bool includeHyphen, uint8_t styleMask = 0x0F,
                         const char* extraText = nullptr);
+  // Zero-copy entry for layout: words are NUL-terminated slices of a caller-owned
+  // arena addressed by wordOffsets[0 .. wordCount-1] (see ParsedText::wordArena).
+  int buildAdvanceTable(const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount, bool includeHyphen,
+                        uint8_t styleMask = 0x0F, const char* extraText = nullptr);
 
   // Look up advanceX for a codepoint from the advance table.
   // Returns the 12.4 fixed-point advance, or 0 if not found.
