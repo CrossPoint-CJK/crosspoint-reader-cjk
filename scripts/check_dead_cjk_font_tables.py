@@ -6,6 +6,7 @@ nothing outside the header calls would keep a dead bitmap alive. A table is
 live only when it is reachable from a name that lib/ or src/ references.
 """
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -129,6 +130,9 @@ def reachable(arrays: dict[str, int], functions: dict[str, str], references: set
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report", action="store_true", help="list each array's byte count and the repository total")
+    args = parser.parse_args()
     headers = font_headers()
     if not headers:
         print(f"No {FONT_GLOB} headers found under {FONT_DIR.relative_to(ROOT)}.")
@@ -139,14 +143,24 @@ def main() -> int:
     consumers = read_consumers(set(namespaces.values()))
     dead: list[tuple[Path, str, int]] = []
     tables = 0
+    total_bytes = 0
     for path, text in fonts.items():
         arrays = parse_arrays(text)
         functions = parse_functions(text.splitlines())
         live = reachable(arrays, functions, consumers[namespaces[path]])
         for name, size in arrays.items():
             tables += 1
+            if args.report:
+                total_bytes += size
+                print(f"{path.relative_to(ROOT).as_posix()}: {name} ({size} bytes)")
             if name not in live:
                 dead.append((path, name, size))
+
+    if args.report:
+        for path, name, size in dead:
+            print(f"DEAD {path.relative_to(ROOT).as_posix()}: {name} ({size} bytes)")
+        print(f"Total: {total_bytes} bytes")
+        return int(bool(dead))
 
     if dead:
         print("CJK font tables with no consumer in lib/ or src/:")
