@@ -247,3 +247,36 @@ Consult `docs/fork-features.md` for the maintained table. Common conflict hotspo
 - `lib/hal/HalStorage.*` and SD/cache serialization paths
 
 For any change in these areas, read nearby code, retain existing guard order, run focused contract tests, build relevant environments, and verify on hardware when behavior depends on e-paper refresh, heap fragmentation, Wi-Fi/TLS, SD timing, buttons, sleep, or OTA partitions.
+
+## 11. 门禁
+
+完成的唯一证据是 verify 通过。命令：
+
+```bash
+python3 test/run_gate.py
+```
+
+它依次做：生成被忽略的前置产物（`scripts/gen_i18n.py`、`scripts/build_html.py`）、clang-format 检查、`test/gate_tests.txt` 里的主机契约套件、仓库机械检查脚本、`git diff --check`，最后 `pio run -e default`。退出码非 0 就是没完成。`--fast` 跳过固件构建，只用于 worktree 里逐任务快速自检；合并进主分支前必须跑无参数的全量形态。pio 从 `PLATFORMIO`/PATH/主检出的 `.venv/bin/pio` 依次查找，工作树的 `.pio/` 各自独立。
+
+真机在 `/dev/ttyACM0`；烧写用 `pio run -e default --target upload`（走 `scripts/register_safe_upload.py` 的安全上传路径），读完日志再恢复 `default` 固件。
+
+## 12. 规则
+
+只写机器查不了的，最多 12 条。
+
+1. 不猜。CJK 字体与渲染路径的契约先读 `docs/fork-features.md` 对应段落；HAL/SDK 接口先在 `freeink-sdk/` 源码里确认。
+2. 生成物只改生成器。`lib/GfxRenderer/cjk_ui_font_*.h` 由 `scripts/` 产出，不手改；改完重新生成并跑 `scripts/check_cjk_ui_font_charset.py`。
+3. 渲染结果字节一致。除任务条目明确要求的行为变化，改动前后同一输入必须画出相同像素、相同 advance。
+4. 只做要求的。不加抽象层，不留扩展点，不动无关路径；`renderChar` 一类既有死代码要删就单独开条目。
+5. 错误必须暴露。不吞错，不兜底，分配失败显式返回失败；定位不到就补日志并回报 BLOCKED。
+6. 不放宽检查。不跳过测试，不加 sleep 或重试，不删断言。
+7. 热路径不新增变尺寸大块分配。C3 没有 PSRAM，渲染循环里禁止按字符/按行申请堆内存。
+8. 用户可见文案用 i18n key；本批任务不含新文案，缺了就回报 BLOCKED。
+9. 注释最多 1 行，非必要不写；文档注释除外。
+10. 只在任务说明给定的 worktree 与分支里提交，不动主分支，不改 TASKS.md，不新建分支。
+11. 不擦写 NVS、分区表、bootloader；真机改动必须能用 `default` 固件回退。
+12. 不调用向人弹出问题的工具；能撤销的选择自己定，并在回报里写选了什么、为什么。
+
+## 13. 自进化
+
+同一类问题出现两次，由 lead 另开一条任务：把它写成门禁里的一项检查，同时删掉它取代的文字。查不了的，才加一行文字：写的人要守的加进「规则」，审的人要查的加进 REVIEW.md「项目专属」，各满 12 条先删再加。放宽或删除检查、改 REVIEW.md 的其他部分，只能在回报里提案，由人决定。

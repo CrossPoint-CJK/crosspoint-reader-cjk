@@ -1,0 +1,58 @@
+# Host contract suites run by test/run_gate.py (every non-comment line).
+# List captured from the pre-change baseline so a new failure is visible;
+# 45 pass, 9 excluded at baseline.
+# Excluded at baseline (environment or pre-existing defect, see TASKS.md):
+#   run_external_font_display_path_test.py
+#   run_files_page_vm_harness_test.py
+#   run_font_catalog_wifi_ui_only_restore_test.py
+#   run_font_manifest_streaming_test.py
+#   run_generate_font_manifest_test.py
+#   run_legacy_external_font_compatibility_test.py
+#   run_sd_font_reader_size_test.py
+#   run_sd_font_ui_overflow_cache_test.py
+#   run_secure_http_header_memory_test.py
+run_build_sd_fonts_test.py
+run_calibre_removed_token_ui_test.py
+run_cpfont_validator_test.py
+run_dark_mode_cover_background_test.py
+run_draw_list_value_width_reuse_test.py
+run_epub_sd_font_prewarm_test.py
+run_external_font_label_format_test.py
+run_file_browser_path_binary_search_test.py
+run_files_page_init_test.py
+run_font_catalog_ui_font_lifecycle_test.py
+run_font_catalog_wifi_ui_font_test.py
+run_font_manager_exit_ui_font_restore_test.py
+run_font_manifest_tls_heap_threshold_test.py
+run_font_manifest_tls_release_order_test.py
+run_font_manifest_wifi_tls_lifecycle_test.py
+run_font_network_memory_test.py
+run_font_preview_prewarm_test.py
+run_front_button_orientation_mapping_test.py
+run_gfx_draw_text_glyph_reuse_test.py
+run_gfx_sd_truncation_single_pass_test.py
+run_gfx_truncated_text_binary_search_test.py
+run_home_existing_cover_reuse_test.py
+run_i18n_translation_test.py
+run_keyboard_navigation_response_test.py
+run_reader_indexing_popup_wait_test.py
+run_reader_line_spacing_test.py
+run_sd_font_coverage_index_test.py
+run_sd_font_local_metrics_stream_test.py
+run_sd_font_overflow_metric_reuse_test.py
+run_sd_font_overflow_wrapped_lookup_test.py
+run_sd_font_paragraph_advance_cache_test.py
+run_sd_font_scoped_bitmap_stream_test.py
+run_sd_font_ui_metrics_only_test.py
+run_sd_ui_font_largest_first_test.py
+run_sd_ui_font_latin_preference_test.py
+run_sd_ui_font_low_heap_bitmap_budget_test.py
+run_sd_ui_font_same_family_size_fallback_test.py
+run_settings_tab_list_refresh_test.py
+run_text_fallback_scale_test.py
+run_text_settings_filtered_language_build_test.py
+run_text_spacing_contract_test.py
+run_text_spacing_test.py
+run_web_navigation_test.py
+run_webserver_low_memory_test.py
+run_wifi_api_streaming_test.py
