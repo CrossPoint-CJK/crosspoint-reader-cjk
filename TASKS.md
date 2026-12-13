@@ -113,3 +113,41 @@ dev-2 把改动前后各构建一次对比：**固件 Flash 字节完全相同�
 - `scripts/git_branch.py` 把分支名拼进 `CROSSPOINT_VERSION`，`esp_app_desc_t.version` 是 `char[32]`；分支名 `chore/T2-drop-20px-bitmaps`（37 字符）直接编译失败。凡是长分支名的工作树都构建不了，必须先修。
 - 完成标准：`test/run_git_branch_version_len_test.py` 通过（短名不变、长名截到 ≤31、非 ASCII 不产生坏字节）；在临时 40 字符分支上 `pio run -e default` 通过。
 - 依赖：无。改动文件：`scripts/git_branch.py`、`test/`、`test/gate_tests.txt`。
+
+## 全程约束：改完要能扛住上游同步
+
+用户明确要求：上游版本更新后这些优化仍然可用。所以本批所有条目按以下方式写：
+
+1. **新逻辑优先放仓库自有新文件**（`BuiltinCjkGlyphBlit.h`、`CjkCodepointScan.h`、`scripts/check_*.py`、`test/run_*`），上游共享文件里只留最小、可机读的接入点。
+2. 上游文件里的改动只许可三类：删掉被替换的旧实现块、加一次调用、加一个新增（不改变既有签名/默认值）。**不重命名、不移动、不重排、不顺手格式化邻行**，让合并冲突面尽量小。
+3. 每个条目回报必须带「上游合并时要保留的点」：碰了哪些上游文件、各改了几行、为什么不能只放新文件。
+4. **T11** 在交付时把上面汇总进 `docs/fork-features.md`（该文件就是这个 fork 的行为契约与合并检查表），并在「Concise post-merge checklist」加一条本轮回归项。
+   - 完成标准：`docs/fork-features.md` 新增一节列出本轮 4 处上游文件改动点与验证命令；`python3 test/run_gate.py --fast` 退出 0。
+   - 依赖：T2、T3、T9、T10。
+
+## 真机日志定位到的两个连续块需求（2026-12-13，中文 EPUB）
+
+```
+[ERR] [SDCF] Failed to allocate mini bitmap (25930 / 32882 / 37994 bytes) for style 0
+[ERR] [SDCF] buildAdvanceTable: failed to allocate codepoint buffer (16384 bytes)
+[MEM] Free 16064 / Min Free 7716 / MaxAlloc 11252
+```
+
+- 页字形 arena（`prewarmStyle` 的 mini bitmap）单页要 **26–38 KB 连续块**，设备只有 10–16 KB → prewarm 必然失败，overflow 路径是唯一能跑的路。**T9 不能把 prewarm 变成可用**，它只减少扫描阶段的瞬时分配。
+- `buildAdvanceTableRange` 无条件 `new uint32_t[4098]` = **16,392 B**，每页调用一次，在 MaxAlloc 10–16 KB 时失败 → 整页退化为逐字读 advance。
+
+### T12 推进表分块，不再要 16 KB 连续块
+- `lib/EpdFont/SdCardFont.cpp::buildAdvanceTableRange` 改为按固定窗口（如 256 个码点 = 1 KB）累积 + 取 advance，窗口内去重；跨窗口重复只多读几次 SD，语义不变（advance 表按码点覆盖）。上限 4096 与 `hitCap` 语义保留。
+- 完成标准：主机测试证明长文本（>4096 码点）下最大单次分配 ≤1 KB 且 advance 表内容与改前一致；真机上 `buildAdvanceTable: failed to allocate` 从每页多次降到 0；`pio run -e default` 通过。
+- 依赖：无（与 T9 不同文件段，可并行）。改动文件：`lib/EpdFont/SdCardFont.cpp`、`test/`。
+
+### T13 页 arena 放不下时做有限预取
+- `prewarmStyle` 现有行为是全有或全无；改为：先按当前码点集算 mini bitmap 大小，若超过可用连续块（留 ≥8 KB 安全余量），按码点顺序截断到能放下的数量，只预取这批字形，返回成功 + 报告未预取数；后续缺的字形继续走 overflow。
+- 完成标准：真机同一本书翻 20 页，`prewarm unavailable` 次数下降（基线 10/10）、`Page render` 总耗时不升、`MaxAlloc` 不低于基线；主机测试覆盖“预算不足时截断”的分支；`pio run -e default` 通过。
+- 依赖：T12。改动文件：`lib/EpdFont/SdCardFont.cpp`、`test/`。
+
+## T6 量测口径修正（真机）
+
+- 翻页间隔必须大于渲染时间，否则每次渲染被下一键打断（`lock.isStale()` 提前 return），只会出现 `Interactive page render (generation N)`，拿不到结尾的 `Page render: prewarm=… total=…`。基线口径：`--inter-key-ms 6000`，≥4 条 `total=` 样本。
+- 中文书之间堆占用差异大：同一固件、不同书，`Min Free` 观测到 7,716 B 与 4,792 B，`MaxAlloc` 10,740–11,252 B。基线必须注明书名/页序。
+- 基线数据：5 次按键 → 3 次交互渲染，3/3 `prewarm unavailable`；`buildAdvanceTable` 与 `mini bitmap` 分配失败每页都发生。
