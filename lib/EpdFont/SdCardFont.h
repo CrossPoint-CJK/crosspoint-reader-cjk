@@ -20,6 +20,17 @@ class HalFile;
 // Reader enforcement: SdCardFont::load().
 #define CPFONT_VERSION 4
 
+// Per-page counters for the on-demand overflow path. Compile-time off removes the
+// counting code and its RAM entirely.
+#ifndef SDCF_OVERFLOW_INSTRUMENTATION
+#define SDCF_OVERFLOW_INSTRUMENTATION 1
+#endif
+// Per-glyph serial line for the overflow path: local bring-up only, off by
+// default. Its cost was not quantified in this round.
+#ifndef SDCF_OVERFLOW_TRACE
+#define SDCF_OVERFLOW_TRACE 0
+#endif
+
 class SdCardFont {
  public:
   static constexpr uint16_t MAX_PAGE_GLYPHS = 512;
@@ -130,6 +141,10 @@ class SdCardFont {
   };
   void logStats(const char* label = "SDCF");
   void resetStats();
+  // One summary line for the overflow fallback since the previous call; resets it.
+  void logOverflowStats(int fontId = -1);
+  // Forget the previous page's counters; every render starts here.
+  void beginOverflowPage();
   const Stats& getStats() const { return stats_; }
 
   // Content hash of the file header + style TOC entries (computed during load).
@@ -294,6 +309,31 @@ class SdCardFont {
     uint8_t styleIdx = 0;
   };
   OverflowEntry overflow_[OVERFLOW_CAPACITY] = {};
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  // Instrumentation for the on-demand fallback (see logOverflowStats). Counters
+  // only: no cache behaviour depends on them.
+  struct OverflowTrace {
+    uint32_t misses = 0;      // getGlyph fell through to on-demand
+    uint32_t cached = 0;      // served from the resident overflow cache
+    uint32_t reads = 0;       // glyphs actually read from SD
+    uint32_t seekUs = 0;      // time in seekSet
+    uint32_t readUs = 0;      // time in file.read
+    uint32_t glyphUsMax = 0;  // slowest single glyph, seek+read
+    uint32_t unique = 0;      // distinct codepoints, saturates at TRACE_UNIQUE_LIMIT
+    uint32_t uniqueOverflow = 0;
+    uint32_t uniqueCps[256] = {};
+    uint32_t samples = 0;    // per-glyph durations recorded (saturates)
+    uint8_t sampleNext = 0;  // ring cursor: the ring holds the most recent samples
+    uint16_t sampleMs[64] = {};
+    bool monotonic = true;  // bitmap offsets strictly increasing in read order
+    bool hasLastOffset = false;
+    uint32_t lastOffset = 0;
+  };
+  static constexpr uint32_t TRACE_UNIQUE_LIMIT = 256;
+  static constexpr uint32_t TRACE_SAMPLE_LIMIT = 64;
+  static constexpr uint16_t TRACE_MS_CLAMP = 60000;
+  OverflowTrace trace_;
+#endif
   uint32_t overflowCount_ = 0;
   uint32_t overflowNext_ = 0;
   uint32_t overflowOldest_ = 0;

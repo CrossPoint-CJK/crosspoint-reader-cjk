@@ -1814,6 +1814,17 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
                                         const int orientedMarginLeft, const RenderLock& lock) {
   const auto t0 = millis();
   const int fontId = SETTINGS.getReaderFontId();
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  // Overflow counters describe this render only. The guard emits the summary and
+  // clears the counters on every exit path, including stale and cancelled renders.
+  struct OverflowPageGuard {
+    FontCacheManager* cache;
+    ~OverflowPageGuard() {
+      if (cache) cache->logOverflowStats();
+    }
+  } overflowPageGuard{renderer.getFontCacheManager()};
+  if (auto* pageCache = renderer.getFontCacheManager()) pageCache->beginOverflowPage();
+#endif
   const PageRenderCancellation cancellation{renderWasSuperseded, &lock};
 
   // The image pixel-cache RAM slot lives for exactly one page render (it feeds
