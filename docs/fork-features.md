@@ -56,6 +56,11 @@ Related history: `66dd6348`, `8ea12890`, `0eb39e3e`, `4c2016f2`, `dc9e2f6b`, `66
 
 Related history: `4401cf40`, `15a7959a`, `a3e39099`, `d10e84cb`, `0db37e73`, `775ef4cc`.
 
+#### Built-in CJK glyph data and layout heap
+
+- Keep built-in CJK bitmap reads in `lib/GfxRenderer`: read each row byte once. Never call `pgm_read_byte` per pixel. Preserve pixels, baseline and advance, including the advance of blank glyphs. `python3 test/run_builtin_cjk_glyph_blit_test.py` checks the 12 pt U+4E2D sample against a limit of 200 flash reads (1,204 before the change, 191 after, including lookups).
+- During layout, reuse the paragraph's word storage for SD font prefetch. Do not construct a `std::string` per word. Free heap fell as low as 924 bytes in device testing. A failed allocation at `lib/Epub/Epub/ParsedText.cpp:620` caused `std::bad_alloc` followed by `abort()`.
+
 ### 5. Dark-mode display correctness
 
 - Visible dark-mode updates use `DarkRedrive`, including ordinary page changes, recovery/fallback paths, modal screens, sleep transitions, and low-memory degradation.
@@ -174,6 +179,24 @@ The items above describe what users receive. The following are implementation-le
 | Firmware/recovery | `src/network/FirmwareInstaller.*`, `src/network/SdFirmwareUpdater.*`, `src/activities/settings/SdFirmwareUpdateActivity.*`, `src/recovery/*`, `src/main.cpp`, `platformio.ini`, partition files and upload scripts |
 | Persistence/Calibre | `src/CrossPointSettings.*`, `src/SettingsList.h`, settings/state stores, `src/JsonSettingsIO.*`, `src/activities/network/CalibreConnectActivity.*` |
 
+## Upstream integration points for this round
+
+Line counts are additions/deletions at the indicated revisions. Keep the behavior if upstream moves or replaces a call site.
+
+| Task | File | Lines | What to preserve | Why a new file alone is not enough |
+|---|---|---:|---|---|
+| T10 `b9243537` | `scripts/git_branch.py` | +8/−1 | Truncate the final development `CROSSPOINT_VERSION` to at most 31 UTF-8 bytes without splitting a character. | The script injects the assembled version into the build. Longer values cannot initialize `esp_app_desc_t.version[32]` with a terminating NUL. |
+| T1 `af045d40` | `test/run_gate.py` | +248/−0 | Keep `python3 test/run_gate.py` as the single verification command. Check formatting on staged, unstaged and non-ignored untracked C/C++ files; check whitespace in both staged and unstaged diffs. | The new runner needs the suite list below. Neither a working-tree diff alone nor an index-only check covers both sets of changes. |
+| T1 `da4ab480` | `test/gate_tests.txt` | +58/−0 | Keep the host suite list, including the version and glyph tests added by T10 and T3 (+1 line each). | The runner reads this list; adding a test file does not register it. |
+| T2 `ab335273` | `lib/GfxRenderer/cjk_ui_font_20.h` | +2/−5,139 | Retain the legacy coverage lookup and height. Do not regenerate or link unused 20 px bitmap or width arrays. | The existing header defines the tables. The gate automatically runs `scripts/check_dead_cjk_font_tables.py` (+181 lines) to flag unused arrays, not remove them. |
+| T3 `22543560` | `lib/GfxRenderer/GfxRenderer.cpp` | +4/−31 | Keep `renderBuiltinCjkGlyph` calling the shared helper in `lib/GfxRenderer/BuiltinCjkGlyphBlit.h` (+19 lines). | The renderer must replace both the empty-glyph scan and the per-pixel reads; adding the helper does not change the active draw path. |
+
+<!-- T9: 待补 -->
+<!-- T12: 待补 -->
+<!-- T15: 待补 -->
+
+After regenerating fonts, run `python3 scripts/check_dead_cjk_font_tables.py --report`. The only array in the 20 px header should be `CJK_UI_CODEPOINTS`. The report counts table bytes, not firmware image savings.
+
 ## Concise post-merge checklist
 
 - [ ] Build both SC and TC release environments; regenerate i18n and CJK UI fonts from source inputs.
@@ -190,6 +213,7 @@ The items above describe what users receive. The following are implementation-le
 - [ ] Load pre-merge settings/state, verify enum meanings and font IDs, enter deep sleep, and confirm progress/recovery state is committed.
 - [ ] Enter and leave Calibre connection flows and confirm no stale administrative token is shown.
 - [ ] Run format, static analysis, default build, and relevant host-side contract tests before accepting the merge.
+- [ ] Run the full `python3 test/run_gate.py` (without `--fast`) and confirm it exits 0. On the device, turn 20 pages of a Chinese book and confirm the serial log contains neither `abort()` nor `Reset reason: 4`.
 
 ## Maintaining this document
 
