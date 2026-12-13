@@ -42,6 +42,7 @@ struct BuildLoopFixture {
   }
 
   void serve() {
+    calls.push_back("serve");
     if (pending && static_cast<int>(*pending) < pageCount) {
       pending.reset();
       fallbackPaintedFor = -1;
@@ -97,10 +98,9 @@ void targetInsideWatermark() {
   fixture.lastPainted = 2;
   fixture.tick(true);
 
-  assert(fixture.calls.size() == 2);
-  assert(fixture.calls[0] == "paint:3");
-  assert(fixture.calls[1] == "build");
+  assert((fixture.calls == std::vector<std::string>{"paint:3", "build", "serve"}));
   assert(countCalls(fixture.calls, "build") == 1);
+  assert(countCalls(fixture.calls, "serve") == 1);
   assert(fixture.lastPages == 1 && fixture.lastSteps == 4 && fixture.lastBytes == 1024);
   assert(fixture.currentPage == 3 && fixture.lastPainted == 3);
   assert(!fixture.pending);
@@ -116,19 +116,17 @@ void targetBeyondWatermark() {
   fixture.pending = 9;
   fixture.tick(true);
 
-  assert(fixture.calls.size() == 2);
-  assert(fixture.calls[0] == "paint:3");
-  assert(fixture.calls[1] == "build");
+  assert((fixture.calls == std::vector<std::string>{"paint:3", "build", "serve"}));
   assert(fixture.lastPages == 1 && fixture.lastSteps == 4 && fixture.lastBytes == 1024);
-  assert(fixture.pending && *fixture.pending == 9);
+  assert(fixture.pending && *fixture.pending == 9);  // not yet reached, still pending
 
   for (int i = 0; i < 6 && fixture.pending; ++i) {
     fixture.calls.clear();
     fixture.tick(true);
     // Exactly one slice per tick, and it comes after any repaint of this turn.
     assert(countCalls(fixture.calls, "build") == 1);
-    assert(fixture.calls.back() == "build");
-    assert(countCalls(fixture.calls, "paint:9") == 0 || fixture.calls.size() == 2);
+    assert(countCalls(fixture.calls, "serve") == 1);
+    assert(fixture.calls.front() != "serve" && fixture.calls.back() == "serve");
   }
   assert(!fixture.pending);  // served once the watermark covered it
 }
@@ -142,15 +140,13 @@ void backgroundBudgetAndServedTarget() {
   fixture.tick(false);
   assert(fixture.buildCalls == 1);
   assert(fixture.lastPages == 1 && fixture.lastSteps == 8 && fixture.lastBytes == 1024);
-  assert(fixture.calls.size() == 1 && fixture.calls[0] == "build");  // nothing to repaint
+  assert((fixture.calls == std::vector<std::string>{"build", "serve"}));  // nothing to repaint
 
   fixture.calls.clear();
   fixture.pending = 2;
   fixture.fallbackPaintedFor = -1;
   fixture.tick(true);
-  assert(fixture.calls.size() == 2);
-  assert(fixture.calls[0] == "paint:2");
-  assert(fixture.calls[1] == "build");
+  assert((fixture.calls == std::vector<std::string>{"paint:2", "build", "serve"}));
   assert(!fixture.pending);
 }
 
