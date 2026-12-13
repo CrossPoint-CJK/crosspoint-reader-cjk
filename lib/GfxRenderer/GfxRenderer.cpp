@@ -10,6 +10,7 @@
 
 #include <algorithm>
 
+#include "BuiltinCjkGlyphBlit.h"
 #include "ExternalFontHelpers.h"
 #include "FontCacheManager.h"
 
@@ -3778,43 +3779,15 @@ void GfxRenderer::renderBuiltinCjkGlyph(const uint32_t cp, int* x, const int y, 
                                         const uint8_t size, const bool bold) const {
   const auto font = getBuiltinCjkFont(size, bold);
   const uint8_t* bitmap = font.glyph(cp);
-  const uint8_t fontWidth = font.size;
-  const uint8_t fontHeight = font.size;
-  const uint8_t bytesPerRow = font.bytesPerRow;
-  const uint8_t bytesPerChar = font.bytesPerChar;
   const uint8_t actualWidth = font.width(cp);
 
   if (!bitmap || actualWidth == 0) {
     return;
   }
 
-  // Check if glyph is empty (all zeros) - skip rendering but still advance
-  // cursor
-  bool hasContent = false;
-  for (int i = 0; i < bytesPerChar; i++) {
-    if (pgm_read_byte(&bitmap[i]) != 0) {
-      hasContent = true;
-      break;
-    }
-  }
-
-  if (hasContent) {
-    const int startY = y - font.baseline;
-
-    for (int glyphY = 0; glyphY < fontHeight; glyphY++) {
-      const int screenY = startY + glyphY;
-      for (int glyphX = 0; glyphX < fontWidth; glyphX++) {
-        const int byteIndex = glyphY * bytesPerRow + (glyphX / 8);
-        const int bitIndex = 7 - (glyphX % 8);  // MSB first
-
-        // Read from PROGMEM
-        const uint8_t byte = pgm_read_byte(&bitmap[byteIndex]);
-        if ((byte >> bitIndex) & 1) {
-          drawPixel(*x + glyphX, screenY, pixelState);
-        }
-      }
-    }
-  }
+  const int startY = y - font.baseline;
+  blitBuiltinCjkGlyph(bitmap, font.size, font.bytesPerRow, font.bytesPerChar,
+                      [&](int glyphX, int glyphY) { drawPixel(*x + glyphX, startY + glyphY, pixelState); });
 
   // Advance cursor by actual width (proportional spacing)
   *x += actualWidth;
