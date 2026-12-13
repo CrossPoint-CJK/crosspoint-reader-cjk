@@ -39,6 +39,7 @@ run_git_branch_version_len_test.py
 run_home_existing_cover_reuse_test.py
 run_i18n_translation_test.py
 run_keyboard_navigation_response_test.py
+run_orientation_hint_consistency_test.py
 run_parsed_text_layout_alloc_test.py
 run_reader_build_wait_policy_test.py
 run_reader_indexing_popup_wait_test.py
