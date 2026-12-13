@@ -49,23 +49,19 @@ const char* asCStr(const char* s) { return s; }
 // --- advance table scan ---
 // Unique codepoints are collected in a fixed window so a long page never needs
 // one large contiguous block; every full window is handed to the flush callback.
-// Codepoints already counted by an earlier window are skipped via `known`, so
-// repeated text cannot consume the 4096-codepoint budget.
+// There is no scan-wide cap: the advance table itself bounds useful fetching.
 constexpr uint32_t ADVANCE_SCAN_WINDOW = 256;
-constexpr uint32_t ADVANCE_SCAN_MAX_CODEPOINTS = 4096;
 
 struct AdvanceTableScan {
   uint32_t codepoints[ADVANCE_SCAN_WINDOW];
   uint32_t count = 0;
-  uint32_t accepted = 0;
-  bool hitCap = false;
   bool sawSpace = false;
   bool sawHyphen = false;
 
-  template <typename Flush, typename Known>
-  void appendText(const char* text, Flush&& flush, Known&& known) {
+  template <typename Flush>
+  void appendText(const char* text, Flush&& flush) {
     const auto* p = reinterpret_cast<const unsigned char*>(text);
-    while (*p && !hitCap) {
+    while (*p) {
       const uint32_t cp = utf8NextCodepoint(&p);
       sawSpace = sawSpace || cp == ' ';
       sawHyphen = sawHyphen || cp == '-';
@@ -81,14 +77,7 @@ struct AdvanceTableScan {
         flush(codepoints, count);
         count = 0;
       }
-      // Checked after the flush so freshly flushed codepoints count as seen.
-      if (known(cp)) continue;
-      if (accepted == ADVANCE_SCAN_MAX_CODEPOINTS) {
-        hitCap = true;
-        return;
-      }
       codepoints[count++] = cp;
-      ++accepted;
     }
   }
 
@@ -1656,23 +1645,30 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
   // Fixed window: the previous buffer needed 16,384 contiguous bytes on every page.
   AdvanceTableScan scan;
   int totalMissed = 0;
+  bool saturationLogged = false;
+  const auto saturated = [this, styleMask]() {
+    bool anyPresent = false;
+    for (uint8_t si = 0; si < MAX_STYLES; si++) {
+      if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
+      anyPresent = true;
+      if (advanceTableSize_[si] < ADVANCE_CACHE_LIMIT) return false;
+    }
+    return anyPresent;
+  };
   const auto flush = [&](uint32_t* codepoints, uint32_t cpCount) {
     std::sort(codepoints, codepoints + cpCount);
     totalMissed += fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
-  };
-  // Already in the advance table means already counted; the table drops its sorted tail past its cap.
-  const auto known = [this, styleMask](uint32_t codepoint) {
-    for (uint8_t si = 0; si < MAX_STYLES; si++) {
-      if ((styleMask & (1 << si)) && styles_[si].present && advanceTableLookup(si, codepoint, nullptr)) return true;
-    }
-    return false;
+    if (saturationLogged || !saturated()) return;
+    saturationLogged = true;
+    LOG_ERR("SDCF", "buildAdvanceTable: advance table saturated (%u codepoints per style), rest stays on-demand",
+            ADVANCE_CACHE_LIMIT);
   };
 
-  for (auto it = begin; it != end && !scan.hitCap; ++it) {
-    scan.appendText(asCStr(*it), flush, known);
+  for (auto it = begin; it != end; ++it) {
+    scan.appendText(asCStr(*it), flush);
   }
-  if (extraText && !scan.hitCap) {
-    scan.appendText(extraText, flush, known);
+  if (extraText) {
+    scan.appendText(extraText, flush);
   }
   scan.finish(flush);
 
@@ -1686,10 +1682,6 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
     totalMissed += fetchAdvancesForCodepoints(tail, tailCount, styleMask);
   }
 
-  if (scan.hitCap) {
-    LOG_ERR("SDCF", "buildAdvanceTable: unique codepoint cap (%u) hit, layout may be approximate",
-            ADVANCE_SCAN_MAX_CODEPOINTS);
-  }
   stats_.prewarmTotalMs = millis() - startMs;
   return totalMissed;
 }

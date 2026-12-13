@@ -27,14 +27,6 @@ def extract_scan_block() -> str:
     return text[start + len(BEGIN) : stop]
 
 
-def advance_table_limit() -> int:
-    header = (root / "lib" / "EpdFont" / "SdCardFont.h").read_text(encoding="utf-8")
-    match = re.search(r"ADVANCE_CACHE_LIMIT\s*=\s*(\d+)", header)
-    if not match:
-        raise SystemExit("ADVANCE_CACHE_LIMIT not found in SdCardFont.h")
-    return int(match.group(1))
-
-
 def check_wiring() -> None:
     text = source.read_text(encoding="utf-8")
     match = re.search(r"int SdCardFont::buildAdvanceTableRange\([^\{]+\{(?P<body>.*?)\n\}\n", text, re.S)
@@ -43,24 +35,23 @@ def check_wiring() -> None:
     body = match.group("body")
     required = [
         "AdvanceTableScan scan;",
-        "scan.appendText(asCStr(*it), flush, known);",
-        "scan.appendText(extraText, flush, known);",
+        "scan.appendText(asCStr(*it), flush);",
         "scan.finish(flush);",
-        "advanceTableLookup(si, codepoint, nullptr)",
-        "if (scan.hitCap)",
         "uint32_t tail[2];",
+        "saturationLogged = true;",
+        "ADVANCE_CACHE_LIMIT",
     ]
     for needle in required:
         if needle not in body:
             raise SystemExit(f"buildAdvanceTableRange missing: {needle}")
-    if "new (std::nothrow) uint32_t[" in body or "MAX_UNIQUE_CODEPOINTS + 2" in body:
+    if '"buildAdvanceTable: advance table saturated (%u codepoints per style), rest stays on-demand"' not in body:
+        raise SystemExit("saturation log missing from buildAdvanceTableRange")
+    if "new (std::nothrow) uint32_t[" in body:
         raise SystemExit("buildAdvanceTableRange still allocates one contiguous codepoint buffer")
+    if "ADVANCE_SCAN_MAX_CODEPOINTS" in text:
+        raise SystemExit("the scan-wide 4096 cap must be gone")
     if body.count("includeSpace && !scan.sawSpace") != 1 or body.count("includeHyphen && !scan.sawHyphen") != 1:
         raise SystemExit("space/hyphen must be injected exactly once, after the scan")
-    if '"buildAdvanceTable: unique codepoint cap (%u) hit, layout may be approximate"' not in text:
-        raise SystemExit("cap log message changed")
-    if "ADVANCE_SCAN_MAX_CODEPOINTS = 4096" not in text:
-        raise SystemExit("4096 codepoint cap removed")
 
 
 if compiler is None:
@@ -87,7 +78,6 @@ with tempfile.TemporaryDirectory() as temp_dir:
             "-Wextra",
             "-pedantic",
             f"-I{temp}",
-            f"-DADVANCE_TABLE_LIMIT={advance_table_limit()}",
             f"-I{root / 'lib/Utf8'}",
             str(test_source),
             str(root / "lib/Utf8/Utf8.cpp"),
