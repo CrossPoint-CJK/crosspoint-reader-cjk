@@ -614,12 +614,8 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
       styleMask |= static_cast<uint8_t>(1u << (static_cast<uint8_t>(s) & 0x03));
     }
     if (styleMask == 0) styleMask = 0x01;  // defensive: regular only
-    std::vector<std::string> sdCardWords;
-    sdCardWords.reserve(size());
-    for (size_t i = 0; i < size(); ++i) {
-      sdCardWords.emplace_back(wordView(i));
-    }
-    renderer.ensureSdCardFontReady(fontId, sdCardWords, hyphenationEnabled, styleMask);
+    renderer.ensureSdCardFontReady(fontId, wordArena.data(), wordOffsets.data(), static_cast<uint32_t>(size()),
+                                   hyphenationEnabled, styleMask);
   }
 
   const int pageWidth = viewportWidth;

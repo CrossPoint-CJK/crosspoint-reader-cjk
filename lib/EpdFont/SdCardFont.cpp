@@ -69,6 +69,25 @@ bool collectUniqueCodepoints(const char* text, uint32_t* codepoints, uint32_t& c
 const char* asCStr(const std::string& s) { return s.c_str(); }
 const char* asCStr(const char* s) { return s; }
 
+// Walks NUL-terminated words inside a caller-owned arena by offset, so layout
+// can hand hundreds of tokens to the advance scan without copying them.
+class ArenaWordIterator {
+ public:
+  ArenaWordIterator(const char* arena, const uint32_t* offsets, uint32_t index = 0)
+      : arena_(arena), offsets_(offsets), index_(index) {}
+  const char* operator*() const { return arena_ + offsets_[index_]; }
+  ArenaWordIterator& operator++() {
+    ++index_;
+    return *this;
+  }
+  bool operator!=(const ArenaWordIterator& other) const { return index_ != other.index_; }
+
+ private:
+  const char* arena_;
+  const uint32_t* offsets_;
+  uint32_t index_;
+};
+
 // resetStyleMiniData retention bounds (see the PerStyle comment in the header).
 constexpr size_t MINI_RETAIN_MIN_FREE_HEAP = 40 * 1024;
 constexpr uint8_t MINI_UNDERUSE_RUNS_BEFORE_FREE = 3;
@@ -1661,6 +1680,13 @@ int SdCardFont::buildAdvanceTable(const char* utf8Text, uint8_t styleMask, const
 int SdCardFont::buildAdvanceTable(const std::vector<std::string>& words, bool includeHyphen, uint8_t styleMask,
                                   const char* extraText) {
   return buildAdvanceTableRange(words.begin(), words.end(), words.size() > 1, includeHyphen, styleMask, extraText);
+}
+
+int SdCardFont::buildAdvanceTable(const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount,
+                                  bool includeHyphen, uint8_t styleMask, const char* extraText) {
+  return buildAdvanceTableRange(ArenaWordIterator(wordArena, wordOffsets),
+                                ArenaWordIterator(wordArena, wordOffsets, wordCount), wordCount > 1, includeHyphen,
+                                styleMask, extraText);
 }
 
 // --- Stats ---
