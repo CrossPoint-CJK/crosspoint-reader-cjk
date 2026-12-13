@@ -59,6 +59,7 @@ bool runReaderBuildTick(const ReaderBuildTickPlan& plan, PaintFn&& paint, BuildF
   if (plan.paint && plan.paintPage >= 0) paint(plan.paintPage);
   if (!plan.build) return false;
   const bool progressed = build(plan.pages, plan.parseSteps, plan.parseBytes);
-  if (plan.servePending) serve();
+  // A cancelled or failed slice leaves the pending page untouched for the caller's error path.
+  if (progressed && plan.servePending) serve();
   return progressed;
 }

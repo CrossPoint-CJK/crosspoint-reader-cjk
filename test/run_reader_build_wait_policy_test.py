@@ -42,4 +42,19 @@ for needle in required:
 if "showing page %d while indexing" not in activity:
     raise SystemExit("turn fallback does not log the watermark page it shows")
 
+# The executor's serve stage must be the real pending-page logic, not a placeholder.
+start = activity.index("runReaderBuildTick(")
+end = activity.index("if (buildResult == Section::BuildResult::Cancelled", start)
+serve_block = activity[start:end]
+for needle in (
+    "resolvePendingAnchor();",
+    "resolvePendingResumePage();",
+    "waitingForCurrentPage.store(false",
+    "applyDeferredReposition()",
+):
+    if needle not in serve_block:
+        raise SystemExit(f"serve stage is not the real pending-page logic: {needle}")
+if "[] {}" in serve_block:
+    raise SystemExit("serve stage is an empty callback")
+
 print("READER_BUILD_WAIT_POLICY_OK")

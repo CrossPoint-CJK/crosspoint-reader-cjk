@@ -488,7 +488,24 @@ void EpubReaderActivity::runDeferredReaderWork() {
             buildResult = section->buildSomeMore(pages, parseSteps, parseBytes, [&lock] { return lock.isStale(); });
             return buildResult == Section::BuildResult::Progressed || buildResult == Section::BuildResult::Completed;
           },
-          [] {});
+          [&] {
+            // Consume the pages this slice unlocked: serve a reached anchor/resume page and release
+            // the foreground wait once the target is available or the build finished.
+            const bool anchorResolved = resolvePendingAnchor();
+            const bool resumeResolved = resolvePendingResumePage();
+            const bool pageAvailable = section->currentPage >= 0 && section->currentPage < section->pageCount;
+            const bool targetAvailable = !pendingResumePage && pendingAnchor.empty() && pageAvailable;
+            if (waiting && (targetAvailable || section->isBuildComplete())) {
+              waitingForCurrentPage.store(false, std::memory_order_release);
+              prioritizeNextReaderRender();
+              requestUpdate();
+            }
+            if ((section->isBuildComplete() && applyDeferredReposition()) || anchorResolved || resumeResolved) {
+              // The chapter re-paginated since the saved progress (settings changed): we now know the
+              // real page count, so re-render at the remapped page. No-op for an unchanged resume.
+              requestUpdate();
+            }
+          });
       if (buildResult == Section::BuildResult::Cancelled || lock.isStale()) {
         return;
       }
@@ -496,21 +513,6 @@ void EpubReaderActivity::runDeferredReaderWork() {
         LOG_ERR("ERS", "Background section build failed");
         resetSection();
         requestUpdate();
-      } else {
-        const bool anchorResolved = resolvePendingAnchor();
-        const bool resumeResolved = resolvePendingResumePage();
-        const bool pageAvailable = section->currentPage >= 0 && section->currentPage < section->pageCount;
-        const bool targetAvailable = !pendingResumePage && pendingAnchor.empty() && pageAvailable;
-        if (waiting && (targetAvailable || section->isBuildComplete())) {
-          waitingForCurrentPage.store(false, std::memory_order_release);
-          prioritizeNextReaderRender();
-          requestUpdate();
-        }
-        if ((section->isBuildComplete() && applyDeferredReposition()) || anchorResolved || resumeResolved) {
-          // The chapter re-paginated since the saved progress (settings changed): we now know the
-          // real page count, so re-render at the remapped page. No-op for an unchanged resume.
-          requestUpdate();
-        }
       }
     }
   }
