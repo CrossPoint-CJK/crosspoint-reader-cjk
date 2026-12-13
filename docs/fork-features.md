@@ -191,9 +191,20 @@ Line counts are additions/deletions at the indicated revisions. Keep the behavio
 | T2 `ab335273` | `lib/GfxRenderer/cjk_ui_font_20.h` | +2/−5,139 | Retain the legacy coverage lookup and height. Do not regenerate or link unused 20 px bitmap or width arrays. | The existing header defines the tables. The gate automatically runs `scripts/check_dead_cjk_font_tables.py` (+181 lines) to flag unused arrays, not remove them. |
 | T3 `22543560` | `lib/GfxRenderer/GfxRenderer.cpp` | +4/−31 | Keep `renderBuiltinCjkGlyph` calling the shared helper in `lib/GfxRenderer/BuiltinCjkGlyphBlit.h` (+19 lines). | The renderer must replace both the empty-glyph scan and the per-pixel reads; adding the helper does not change the active draw path. |
 
-<!-- T9: 待补 -->
-<!-- T12: 待补 -->
-<!-- T15: 待补 -->
+| T9 `de1f770a` | `lib/GfxRenderer/FontCacheManager.cpp` | +55/−31 | Keep SD scans in a resident codepoint array (`lib/GfxRenderer/CjkCodepointScan.h`, +98) and prewarm every scanned SD font. A second or later SD font scrolls to the text-slot path; scan slots that run out are skipped, never merged into another font's slot. | Only this file holds the font registry and the scan scope, so it must decide which font a codepoint belongs to. |
+| T9 `de1f770a` | `lib/EpdFont/SdCardFont.{h,cpp}` | +9/−0, +57/−13 | Keep the codepoint-array `prewarm` overload; the UTF-8 entry points delegate to it and keep returning `PREWARM_CANCELLED` / `PREWARM_FAILED` unchanged. | The style tables and file state are private to this class; a helper outside it cannot share the sort, replacement-glyph and ligature handling. |
+| T15 `13c833bb` | `lib/Epub/Epub/ParsedText.cpp` | +2/−6 | Keep the SD advance prewarm reading the paragraph's own word arena. Never rebuild a `std::string` vector per word; heap fell to 924 bytes in device testing and a failed allocation here aborted the firmware. | The arena and its offsets belong to the layout object; the renderer only needs the views. |
+| T15 `13c833bb` | `lib/GfxRenderer/GfxRenderer.{h,cpp}` | +4/−0, +20/−31 | Keep the arena-based `ensureSdCardFontReady` overload next to the existing two; do not change their behaviour. | The renderer owns the font registration that the overload resolves. |
+
+## Advance-table entry buffer is a fallback switch (do not "fix" it in passing)
+
+`SdCardFont::buildAdvanceTableRange` used to begin with one `new (std::nothrow) uint32_t[4098]` (16,392 B). On the C3 that allocation almost always fails on CJK pages, and the function then returns `-1` immediately. That early return is load-bearing:
+
+- The advance table stays empty (`advanceTable_` null, 0 B resident), so layout measures every glyph through `getGlyphMetrics` one at a time.
+- Because the rest of the path never runs, the per-window `CpIdx`/`AdvanceEntry` temporaries, the repeated `.cpfont` opens, `mergeIntoAdvanceTable`'s whole-table rebuild, and the `~6 KB per style` resident table never compete with the page prewarm arena either.
+- Measured consequence of keeping it: one handled `[ERR] buildAdvanceTable: failed to allocate` per page, single-page median 503 ms, `MaxAlloc` floor 15,860 B, no aborts.
+
+Replacing that buffer with fixed windows removes the switch and lets the expensive path run for the first time; measured on the same book it drove `MaxAlloc` down to 1,204 B and prewarm to 0/20. That change (T12/T12b) was withdrawn rather than merged. If it is ever retried, it must come with device evidence that the advance table really fits: prewarm available on every page and `MaxAlloc` at or above the fallback-era floor.
 
 After regenerating fonts, run `python3 scripts/check_dead_cjk_font_tables.py --report`. The only array in the 20 px header should be `CJK_UI_CODEPOINTS`. The report counts table bytes, not firmware image savings.
 
