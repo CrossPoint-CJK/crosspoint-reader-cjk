@@ -3,6 +3,7 @@
 
 #include <FS.h>  // need to be included before SdFat.h for compatibility with FS.h's File class
 #include <Logging.h>
+#include <OomSafeNet.h>
 #include <SDCardManager.h>
 
 #include <cassert>
@@ -116,6 +117,8 @@ uint64_t HalStorage::totalBytes() {
 }
 
 bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFile& file) {
+  // Reclaiming heap while a file handle is live can free memory the handle relies on.
+  OomSafeNet::CriticalSection criticalSection;
   StorageLock lock;  // ensure thread safety for the duration of this function
   FsFile fsFile;
   bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
@@ -132,6 +135,7 @@ bool HalStorage::openFileForRead(const char* moduleName, const String& path, Hal
 }
 
 bool HalStorage::openFileForWrite(const char* moduleName, const char* path, HalFile& file) {
+  OomSafeNet::CriticalSection criticalSection;
   StorageLock lock;  // ensure thread safety for the duration of this function
   FsFile fsFile;
   bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);

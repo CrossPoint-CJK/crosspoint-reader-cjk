@@ -13,8 +13,12 @@ Allocator allocator{std::malloc, std::free};
 void* reservation = nullptr;
 std::size_t reservationBytes = 0;
 bool reservationSpent = false;
-ReclaimCallback reclaimCallback = nullptr;
-bool reclaimSpent = false;
+struct ReclaimSource {
+  const char* name;
+  ReclaimCallback callback;
+};
+ReclaimSource sources[kMaxReclaimSources] = {};
+std::size_t sourceCount = 0;
 bool reclaiming = false;
 unsigned depth = 0;
 
@@ -57,12 +61,31 @@ void releaseReservation() {
 
 bool hasReservation() { return reservation != nullptr && !reservationSpent; }
 
-void setReclaimCallback(const ReclaimCallback callback) {
-  reclaimCallback = callback;
-  reclaimSpent = false;
+bool addReclaimSource(const char* name, const ReclaimCallback callback) {
+  if (callback == nullptr || sourceCount == kMaxReclaimSources) return false;
+  sources[sourceCount++] = {name, callback};
+  return true;
 }
 
-bool hasReclaimCallback() { return reclaimCallback != nullptr && !reclaimSpent; }
+std::size_t reclaimSourceCount() { return sourceCount; }
+
+std::size_t reclaimAll() {
+  if (reclaiming || sourceCount == 0) return 0;
+  reclaiming = true;
+  std::size_t executed = 0;
+  for (std::size_t i = 0; i < sourceCount; ++i) {
+    if (sources[i].callback == nullptr) continue;
+    [[maybe_unused]] const std::size_t sourceBefore = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    sources[i].callback();
+    ++executed;
+    [[maybe_unused]] const std::size_t sourceAfter = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    LOG_ERR("OOM", "reclaim tier2 path=%s free=%u/%u max=%u", sources[i].name, static_cast<unsigned>(sourceBefore),
+            static_cast<unsigned>(sourceAfter),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+  }
+  reclaiming = false;
+  return executed;
+}
 
 void enterCritical() { ++depth; }
 
@@ -72,32 +95,38 @@ void exitCritical() {
 
 unsigned criticalDepth() { return depth; }
 
+namespace {
+
+// Tier 1: the boot reservation is inert memory; releasing it is safe anywhere.
+bool releaseTier1() {
+  if (reservation == nullptr || reservationSpent) return false;
+  allocator.free(reservation);
+  reservation = nullptr;
+  reservationSpent = true;
+  return true;
+}
+
+}  // namespace
+
 bool tryRelieve() {
-  bool relieved = false;
-  // Tier 1: the boot reservation is inert memory; releasing it is safe anywhere.
-  if (reservation != nullptr && !reservationSpent) {
-    allocator.free(reservation);
-    reservation = nullptr;
-    reservationSpent = true;
-    relieved = true;
-  }
+  bool relieved = releaseTier1();
   // Tier 2: cache reclaim mutates shared state, so it may only run outside a
   // critical section and never recursively.
-  if (!relieved && reclaimCallback != nullptr && !reclaimSpent && depth == 0 && !reclaiming) {
-    reclaiming = true;
-    reclaimSpent = true;
-    reclaimCallback();
-    reclaiming = false;
-    relieved = true;
-  }
+  if (!relieved && depth == 0 && reclaimAll() > 0) relieved = true;
   return relieved;
 }
 
 void* allocate(const std::size_t bytes) {
   if (void* memory = allocator.allocate(bytes)) return memory;
   reportOnce("allocation failed", bytes);
-  if (!tryRelieve()) return nullptr;
-  return allocator.allocate(bytes);
+  // Tier2 first (repeatable), then the one-shot reservation, retrying after each.
+  if (depth == 0 && reclaimAll() > 0) {
+    if (void* memory = allocator.allocate(bytes)) return memory;
+  }
+  if (releaseTier1()) {
+    if (void* memory = allocator.allocate(bytes)) return memory;
+  }
+  return nullptr;
 }
 
 }  // namespace OomSafeNet

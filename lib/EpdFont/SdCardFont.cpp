@@ -2,6 +2,7 @@
 
 #include <HalStorage.h>
 #include <Logging.h>
+#include <OomSafeNet.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>
 

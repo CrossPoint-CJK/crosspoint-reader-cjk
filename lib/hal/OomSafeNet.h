@@ -42,6 +42,9 @@ using AllocFn = void* (*)(std::size_t);
 using FreeFn = void (*)(void*);
 using ReclaimCallback = void (*)();
 
+// Up to this many tier2 sources; each is called at most once per reclaim pass.
+constexpr std::size_t kMaxReclaimSources = 4;
+
 struct Allocator {
   AllocFn allocate;
   FreeFn free;
@@ -54,19 +57,33 @@ bool reserve(std::size_t bytes);
 void releaseReservation();
 bool hasReservation();
 
-void setReclaimCallback(ReclaimCallback callback);
-bool hasReclaimCallback();
+// Tier2: rebuildable caches, called repeatedly across the firmware lifetime (each
+// pass calls every source once). Never framebuffer, never an object under
+// deserialization, never anything reachable while a lock is held.
+bool addReclaimSource(const char* name, ReclaimCallback callback);
+std::size_t reclaimSourceCount();
+// Runs every source once, logging the heap delta per source. Returns how many ran.
+std::size_t reclaimAll();
 
 void enterCritical();
 void exitCritical();
 unsigned criticalDepth();
 
-// Releases the reservation and/or runs the reclaim callback at most once each.
+// Releases the reservation (once) and runs the reclaim pass when the depth is zero.
 // Returns true when something was freed, i.e. an allocation retry is worthwhile.
 bool tryRelieve();
 
 // One allocation attempt plus one relief and a retry. Returns nullptr when the
 // request still cannot be satisfied; the caller decides whether to terminate.
 void* allocate(std::size_t bytes);
+
+// RAII critical-section marker for the checklist above.
+class CriticalSection {
+ public:
+  CriticalSection() { enterCritical(); }
+  ~CriticalSection() { exitCritical(); }
+  CriticalSection(const CriticalSection&) = delete;
+  CriticalSection& operator=(const CriticalSection&) = delete;
+};
 
 }  // namespace OomSafeNet
