@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pixel regression harness for the SD-font reader path (T26 guard).
+"""Pixel regression harness for the SD-font reader path (T26 guard, device side).
 
 Drives the device_test firmware over serial: reset, open the selected book, turn
 pages, and hash the raw framebuffer after every page. The hashes are recorded in
@@ -9,9 +9,12 @@ glyph loading must reproduce them byte for byte.
     python3 test/run_sd_font_pixel_regression.py --record --pages 10
     python3 test/run_sd_font_pixel_regression.py --pages 10
 
-The fixture pins the book, the page count and the firmware label, so a mismatch
-means either the rendering changed or the device was reading a different book.
-A missing or wrong glyph changes the frame, which is exactly what this catches.
+Only the device produces these frames: the bytes come from the real framebuffer that
+GfxRenderer built from SdCardFont data, so a missing or wrong glyph shows up as a hash
+mismatch on the page that drew it. Nothing here models the renderer.
+
+The framing that splits log lines from the raw screenshot payload lives in FrameReader
+and is covered offline by test/run_serial_frame_framing_test.py.
 """
 
 import argparse
@@ -20,9 +23,8 @@ import json
 import re
 import sys
 import time
+from collections import deque
 from pathlib import Path
-
-import serial
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "test" / "sd_font_pixel_fixture.json"
@@ -33,13 +35,74 @@ BOOK = re.compile(r"\[HOME\] Opening recent book: (.*)")
 VERSION = re.compile(r"Starting CrossPoint version (.*)")
 
 
+class FrameReader:
+    """Splits a serial byte stream into log lines and whole screenshot payloads.
+
+    `SCREENSHOT_START:<n>` announces exactly n raw bytes; everything else is line
+    oriented. Markers are kept as lines so callers can still see them, and the payload
+    is handed over as one object, so framing never depends on scanning for text inside
+    the frame.
+    """
+
+    def __init__(self):
+        self.buffer = bytearray()
+        self.lines: deque[str] = deque()
+        self.frames: deque[bytes] = deque()
+        self._payload_size = -1
+        self._payload = bytearray()
+
+    def feed(self, chunk: bytes) -> None:
+        if chunk:
+            self.buffer.extend(chunk)
+        self._consume()
+
+    def _consume(self) -> None:
+        while True:
+            if self._payload_size >= 0:
+                take = self._payload_size - len(self._payload)
+                if take > 0:
+                    self._payload.extend(self.buffer[:take])
+                    del self.buffer[:take]
+                    if len(self._payload) < self._payload_size:
+                        return
+                self.frames.append(bytes(self._payload))
+                self._payload = bytearray()
+                self._payload_size = -1
+                continue
+            marker = self.buffer.find(SCREENSHOT_MARKER)
+            line_end = self.buffer.find(b"\n")
+            if marker >= 0 and (line_end < 0 or marker < line_end):
+                if line_end < 0:
+                    return
+                text = self.buffer[:line_end].decode("utf-8", errors="replace").rstrip("\r")
+                del self.buffer[: line_end + 1]
+                self.lines.append(text)
+                size_text = text[len(SCREENSHOT_MARKER) :].strip()
+                try:
+                    self._payload_size = int(size_text)
+                except ValueError:
+                    self._payload_size = -1
+                continue
+            if line_end < 0:
+                return
+            text = self.buffer[:line_end].decode("utf-8", errors="replace").rstrip("\r")
+            del self.buffer[: line_end + 1]
+            if text:
+                self.lines.append(text)
+
+    def next_line(self) -> str | None:
+        return self.lines.popleft() if self.lines else None
+
+    def next_frame(self) -> bytes | None:
+        return self.frames.popleft() if self.frames else None
+
+
 class Device:
     def __init__(self, port: str):
+        import serial  # imported lazily so the framing test needs no pyserial
+
         self.serial = serial.Serial(port, 115200, timeout=0.05, write_timeout=2)
-        self.buffer = bytearray()
-        self.lines: list[str] = []
-        self.shot_size = -1
-        self.shot_data = bytearray()
+        self.reader = FrameReader()
 
     def open(self, reset: bool) -> None:
         if reset:
@@ -52,82 +115,34 @@ class Device:
         self.serial.close()
 
     def pump(self, seconds: float) -> None:
-        """Read for a while, splitting log lines and the raw screenshot payload."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             chunk = self.serial.read(4096)
             if chunk:
-                self.buffer.extend(chunk)
-            self._consume()
-
-    def _consume(self) -> None:
-        while True:
-            if self.shot_size >= 0:
-                if len(self.shot_data) < self.shot_size:
-                    take = self.shot_size - len(self.shot_data)
-                    self.shot_data.extend(self.buffer[:take])
-                    del self.buffer[:take]
-                    if len(self.shot_data) < self.shot_size:
-                        return
-                index = self.buffer.find(SCREENSHOT_END)
-                if index < 0:
-                    return
-                del self.buffer[: index + len(SCREENSHOT_END)]
-                self.lines.append(f"SCREENSHOT_OK:{self.shot_size}")
-                return
-            marker = self.buffer.find(SCREENSHOT_MARKER)
-            if marker < 0:
-                self._drain_lines(len(self.buffer))
-                return
-            self._drain_lines(marker + len(SCREENSHOT_MARKER) - 1)
-            end = self.buffer.find(b"\n", marker)
-            if end < 0:
-                return
-            try:
-                size = int(self.buffer[marker + len(SCREENSHOT_MARKER) : end].strip())
-            except ValueError:
-                del self.buffer[: end + 1]
-                continue
-            del self.buffer[: end + 1]
-            self.shot_size = size
-            self.shot_data = bytearray()
-
-    def _drain_lines(self, limit: int) -> None:
-        while limit > 0:
-            end = self.buffer.find(b"\n")
-            if end < 0 or end > limit:
-                return
-            line = self.buffer[:end].decode("utf-8", errors="replace").rstrip("\r")
-            del self.buffer[: end + 1]
-            limit -= end + 1
-            self.shot_size = -1 if line.startswith("SCREENSHOT_END") else self.shot_size
-            if line:
-                self.lines.append(line)
+                self.reader.feed(chunk)
 
     def wait_for(self, predicate, timeout: float, description: str) -> str:
+        """Return the first line seen *from now on* that matches; old lines never count."""
         deadline = time.monotonic() + timeout
-        index = 0
+        recent: deque[str] = deque(maxlen=20)
         while time.monotonic() < deadline:
             self.pump(0.2)
-            while index < len(self.lines):
-                line = self.lines[index]
-                index += 1
+            while (line := self.reader.next_line()) is not None:
+                recent.append(line)
                 if predicate(line):
                     return line
-        raise RuntimeError(f"timeout waiting for {description}; last lines:\n" + "\n".join(self.lines[-20:]))
+        raise RuntimeError(f"timeout waiting for {description}; recent lines:\n" + "\n".join(recent))
 
     def send(self, command: str) -> None:
         self.serial.write(command.encode() + b"\n")
 
     def screenshot(self, timeout: float = 40.0) -> bytes:
-        self.shot_size = -1
-        self.shot_data = bytearray()
         self.send("CMD:SCREENSHOT")
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.pump(0.2)
-            if any(line.startswith("SCREENSHOT_OK:") for line in self.lines[-3:]):
-                return bytes(self.shot_data)
+            if (frame := self.reader.next_frame()) is not None:
+                return frame
         raise RuntimeError("timeout waiting for the framebuffer dump")
 
 
@@ -143,11 +158,18 @@ def capture(args: argparse.Namespace) -> dict:
 
         pages = []
         for index in range(args.pages):
+            # Only lines that arrive after this turn count, so a render left over from
+            # the previous page can never be mistaken for this one.
             device.send("CMD:INPUT:RIGHT:TAP")
             device.wait_for(lambda line: PAGE_RENDER.search(line), 30, f"page render {index + 1}")
             device.pump(args.settle)
             frame = device.screenshot()
-            pages.append({"sha256": hashlib.sha256(frame).hexdigest(), "length": len(frame)})
+            pages.append({
+                "page": index + 1,
+                "captured_at_s": round(time.monotonic(), 3),
+                "sha256": hashlib.sha256(frame).hexdigest(),
+                "length": len(frame),
+            })
             print(f"page {index + 1}: {len(frame)} B sha256={pages[-1]['sha256'][:16]}", flush=True)
         match = BOOK.search(book_line)
         return {
@@ -183,9 +205,9 @@ def main() -> int:
         problems.append(f"book changed: {run['book']!r} != {expected['book']!r}")
     if len(expected["pages"]) != len(run["pages"]):
         problems.append(f"page count changed: {len(run['pages'])} != {len(expected['pages'])}")
-    for index, (want, got) in enumerate(zip(expected["pages"], run["pages"])):
-        if want != got:
-            problems.append(f"page {index + 1}: {got['sha256'][:16]} != {want['sha256'][:16]} "
+    for want, got in zip(expected["pages"], run["pages"]):
+        if want["sha256"] != got["sha256"] or want["length"] != got["length"]:
+            problems.append(f"page {got['page']}: {got['sha256'][:16]} != {want['sha256'][:16]} "
                             f"({got['length']} B vs {want['length']} B)")
     if problems:
         print("PIXEL REGRESSION:", file=sys.stderr)
