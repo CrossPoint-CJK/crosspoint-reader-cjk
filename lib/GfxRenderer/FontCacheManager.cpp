@@ -4,8 +4,6 @@
 #include <Logging.h>
 #include <SdCardFont.h>
 
-#include <cstring>
-
 FontCacheManager::FontCacheManager(const std::map<int, EpdFontFamily>& fontMap,
                                    const std::map<int, SdCardFont*>& sdCardFonts)
     : fontMap_(fontMap), sdCardFonts_(sdCardFonts) {}
@@ -68,21 +66,16 @@ void FontCacheManager::resetStats() {
 bool FontCacheManager::isScanning() const { return scanMode_ == ScanMode::Scanning; }
 
 void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::Style style) {
-  if (sdCardFonts_.count(fontId)) {
-    sdScan_.append(text, fontId, style);
+  if (!text || !*text) return;
+  const uint8_t styleBit = 1u << (static_cast<uint8_t>(style) & 0x03);
+  // Only the first SD font may use the resident array; other fonts keep their own text.
+  if (sdCardFonts_.count(fontId) && (!sdScan_.active || sdScan_.fontId == fontId)) {
+    sdScan_.active = true;
+    sdScan_.fontId = fontId;
+    sdScan_.append(text, styleBit);
     return;
   }
-  if (scanText_.empty()) scanText_.reserve(2048);
-  scanText_ += text;
-  if (scanFontId_ < 0) scanFontId_ = fontId;
-  const uint8_t baseStyle = static_cast<uint8_t>(style) & 0x03;
-  const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
-  uint32_t cpCount = 0;
-  while (*p) {
-    if ((*p & 0xC0) != 0x80) cpCount++;
-    p++;
-  }
-  scanStyleCounts_[baseStyle] += cpCount;
+  scanGroups_.append(text, fontId, styleBit);
 }
 
 // --- PrewarmScope implementation ---
@@ -91,43 +84,38 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manage
   manager_->scanMode_ = ScanMode::Scanning;
   manager_->clearCache();
   manager_->resetStats();
-  manager_->scanText_.clear();
-  manager_->sdScan_.count = 0;
-  memset(manager_->scanStyleCounts_, 0, sizeof(manager_->scanStyleCounts_));
-  manager_->scanFontId_ = -1;
+  manager_->sdScan_.reset();
+  manager_->scanGroups_.reset();
 }
 
 bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const void*),
                                                        const void* cancellationContext) {
   if (!active_) return false;
   manager_->scanMode_ = ScanMode::None;
+
+  bool completed = true;
   auto& scan = manager_->sdScan_;
-  bool sdCompleted = true;
   if (scan.count) {
     if (scan.dropped) {
       LOG_DBG("FCM", "SD scan dropped %u codepoint(s) at capacity", scan.dropped);
     }
     const auto it = manager_->sdCardFonts_.find(scan.fontId);
-    sdCompleted = it != manager_->sdCardFonts_.end() &&
-                  it->second->prewarm(scan.codepoints, scan.count, SdCardFont::MAX_PAGE_GLYPHS, scan.styleMask, false,
-                                      isCancelled, cancellationContext) >= 0;
-    scan.count = 0;
+    const bool ok = it != manager_->sdCardFonts_.end() &&
+                    it->second->prewarm(scan.codepoints, scan.count, SdCardFont::MAX_PAGE_GLYPHS, scan.styleMask, false,
+                                        isCancelled, cancellationContext) >= 0;
+    completed = ok && completed;
   }
-  if (manager_->scanText_.empty()) return sdCompleted;
+  scan.reset();
 
-  // Build style bitmask from all styles that appeared during the scan
-  uint8_t styleMask = 0;
-  for (uint8_t i = 0; i < 4; i++) {
-    if (manager_->scanStyleCounts_[i] > 0) styleMask |= (1 << i);
+  // Every other font keeps warming independently: an SD failure must not skip compressed fonts.
+  for (uint8_t i = 0; i < manager_->scanGroups_.count; i++) {
+    const auto& group = manager_->scanGroups_.groups[i];
+    if (group.text.empty()) continue;
+    const bool ok =
+        manager_->prewarmCache(group.fontId, group.text.c_str(), group.styleMask, isCancelled, cancellationContext);
+    completed = ok && completed;
   }
-  if (styleMask == 0) styleMask = 1;  // default to regular
-
-  const bool completed = sdCompleted && manager_->prewarmCache(manager_->scanFontId_, manager_->scanText_.c_str(),
-                                                               styleMask, isCancelled, cancellationContext);
-
-  // Free scan string memory
-  manager_->scanText_.clear();
-  manager_->scanText_.shrink_to_fit();
+  manager_->scanGroups_.release();
   return completed;
 }
 
@@ -135,17 +123,14 @@ void FontCacheManager::PrewarmScope::cancel() {
   if (!active_) return;
   manager_->scanMode_ = ScanMode::None;
   manager_->clearCache();
-  manager_->sdScan_.count = 0;
-  manager_->scanText_.clear();
-  manager_->scanText_.shrink_to_fit();
-  memset(manager_->scanStyleCounts_, 0, sizeof(manager_->scanStyleCounts_));
-  manager_->scanFontId_ = -1;
+  manager_->sdScan_.reset();
+  manager_->scanGroups_.release();
   active_ = false;
 }
 
 FontCacheManager::PrewarmScope::~PrewarmScope() {
   if (active_) {
-    endScanAndPrewarm();  // no-op if already called (scanText_ is empty)
+    endScanAndPrewarm();  // no-op if already called (scan state reset)
     manager_->clearCache();
   }
 }
