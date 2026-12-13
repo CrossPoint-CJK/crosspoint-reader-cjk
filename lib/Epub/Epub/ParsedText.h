@@ -47,6 +47,8 @@ class ParsedText {
 
   std::string_view wordView(size_t index) const { return {wordArena.data() + wordOffsets[index], wordLengths[index]}; }
   bool heapAllowsGrowth(size_t bytes);
+  // Admits the arena growth for `bytes` more characters (size + bytes + terminator).
+  bool admitsArenaGrowth(size_t bytes);
   // Refuses (and records once) a growth the largest free block cannot satisfy.
   void pushWord(std::string_view word, EpdFontFamily::Style style, bool continues, bool noSpaceBefore = false,
                 bool isFocusSuffix = false);
@@ -87,6 +89,9 @@ class ParsedText {
   void setBlockStyle(const BlockStyle& blockStyle) { this->blockStyle = blockStyle; }
   BlockStyle& getBlockStyle() { return blockStyle; }
   size_t size() const { return wordOffsets.size(); }
+  uint32_t tokenOffsetAt(const size_t index) const { return wordOffsets[index]; }
+  uint16_t tokenLengthAt(const size_t index) const { return wordLengths[index]; }
+  size_t arenaSize() const { return wordArena.size(); }
   // Tokens dropped because a growth request could not be admitted (diagnostics).
   uint32_t tokenCapacityDrops() const { return tokenCapacityDrops_; }
   bool isEmpty() const { return wordOffsets.empty(); }
