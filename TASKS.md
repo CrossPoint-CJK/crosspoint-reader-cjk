@@ -439,7 +439,7 @@ total 中位 4.3 s   MinFree 1344 B   MaxAlloc 3828 B   abort 1 次
 - T30（`8a808266`）：prewarm 入口 4 KiB 准入（884/456 现场直接返回 `PREWARM_FAILED`，走 overflow）。
 - T25（`bce2e1cd`）：空闲预建；在密集 section 上无效（上下文本身 20–30 KiB 装不下）。
 
-**已备好但未接线**：T31（`b929cd60`）——`OomSafeNet` 纯模块 + 主机测试（预留区、单次回收、临界区深度、双释保护、二次失败返回 nullptr），**未覆盖全局 `operator new`、无调用点**。接线前置：tier2 回收回调注册、五条临界区标记（`HalFile` 内缓存、SPI 事务边界、`Section` 读文件段、prewarm 整段、activity 层回调）、端到端故障注入。
+**已备好但未接线**：T31（`4ee42671`，单个提交，仅模块+主机测试）——`OomSafeNet` 纯模块 + 主机测试（预留区、单次回收、临界区深度、双释保护、二次失败返回 nullptr），**未覆盖全局 `operator new`、无调用点**。接线前置：tier2 回收回调注册、五条临界区标记（`HalFile` 内缓存、SPI 事务边界、`Section` 读文件段、prewarm 整段、activity 层回调）、端到端故障注入。
 
 **真机实测崩点链**（同一本密集中文，24 页，设备最低到 `MaxAlloc 628 B`）：
 `ParsedText:620` → `:411` → `:162` → `SdCardFont::prewarmStyle` → `Section::loadPage/PageLine::deserialize`。
