@@ -4,6 +4,8 @@
 #include <Logging.h>
 #include <SdCardFont.h>
 
+#include <cstdio>
+
 FontCacheManager::FontCacheManager(const std::map<int, EpdFontFamily>& fontMap,
                                    const std::map<int, SdCardFont*>& sdCardFonts)
     : fontMap_(fontMap), sdCardFonts_(sdCardFonts) {}
@@ -75,10 +77,8 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
     sdScan_.append(text, styleBit);
     return;
   }
-  if (!scanGroups_.append(text, fontId, styleBit) && !scanGroups_.overflowed) {
-    // One line per scan: a font that never gets a slot skips prewarm entirely.
-    scanGroups_.overflowed = true;
-    LOG_ERR("FCM", "SD font %d has no scan slot; skipping prewarm", fontId);
+  if (!scanGroups_.append(text, fontId, styleBit)) {
+    scanGroups_.noteSkipped(fontId);
   }
 }
 
@@ -118,6 +118,23 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
     const bool ok =
         manager_->prewarmCache(group.fontId, group.text.c_str(), group.styleMask, isCancelled, cancellationContext);
     completed = ok && completed;
+  }
+  if (const auto& groups = manager_->scanGroups_; groups.skippedTracked > 0) {
+    char ids[64];
+    int used = 0;
+    uint8_t shown = 0;
+    for (; shown < groups.skippedTracked && shown < CjkScanTextGroups::MAX_DISPLAYED; shown++) {
+      const int written = snprintf(ids + used, sizeof(ids) - used, " %d", groups.skippedFonts[shown]);
+      if (written <= 0) break;
+      used += written;
+    }
+    // Past MAX_TRACKED the distinct count is unknown: report it as a lower bound.
+    if (groups.skippedOverflow) {
+      LOG_ERR("FCM", "SD scan skipped %u+ font(s) without a scan slot:%s (+more)", groups.skippedTracked, ids);
+    } else {
+      LOG_ERR("FCM", "SD scan skipped %u font(s) without a scan slot:%s%s", groups.skippedTracked, ids,
+              groups.skippedTracked > shown ? " (+more)" : "");
+    }
   }
   manager_->scanGroups_.release();
   return completed;

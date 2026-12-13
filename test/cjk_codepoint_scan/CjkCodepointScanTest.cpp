@@ -4,6 +4,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +20,7 @@ constexpr int SD_ID = -37;
 constexpr int SD_ID_B = -38;
 constexpr int SD_ID_C = -39;
 constexpr int SD_ID_D = -40;
-constexpr int SD_ID_E = -41;
+constexpr int SD_ID_SKIP = -41;
 constexpr uint32_t LIMIT = SdCardFont::MAX_PAGE_GLYPHS;
 static_assert(LIMIT == 512);
 constexpr uint8_t REGULAR_BIT = 1;
@@ -85,15 +86,6 @@ int FontDecompressor::prewarmCache(const EpdFontData*, const char* text) {
 const EpdFontData* EpdFontFamily::getData(Style) const { return regular->data; }
 
 namespace {
-std::string describe(const std::vector<uint32_t>& codepoints) {
-  std::string out;
-  for (const auto cp : codepoints) {
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%04X", cp);
-    out += buf;
-  }
-  return out.empty() ? "(none)" : out;
-}
 
 void checkScope(FontCacheManager& manager, const char* text, uint32_t expected) {
   const auto previousCalls = arrayCalls;
@@ -225,33 +217,53 @@ int main() {
   std::printf("mixed scope array=%d compressed=%d text=%s\n", arrayCalls, compressedCalls, compressedText.c_str());
   assert(compressedText == "AABB");
 
-  // Five SD fonts: the fifth has no slot and must never be merged into another font.
-  SdCardFont fontC;
-  SdCardFont fontD;
-  SdCardFont fontE;
-  const std::map<int, SdCardFont*> allSdFonts{
-      {SD_ID, &font}, {SD_ID_B, &secondFont}, {SD_ID_C, &fontC}, {SD_ID_D, &fontD}, {SD_ID_E, &fontE}};
-  FontCacheManager wide(fonts, allSdFonts);
-  FontDecompressor wideDecompressor;
-  wide.setFontDecompressor(&wideDecompressor);
-  arrayCodepoints.clear();
-  utf8Text.clear();
-  cjkScanLogLines() = 0;
-  {
-    auto scope = wide.createPrewarmScope();
-    wide.recordText("中", SD_ID, EpdFontFamily::REGULAR);
-    wide.recordText("一", SD_ID_B, EpdFontFamily::REGULAR);
-    wide.recordText("丁", SD_ID_C, EpdFontFamily::REGULAR);
-    wide.recordText("七", SD_ID_D, EpdFontFamily::REGULAR);
-    wide.recordText("万", SD_ID_E, EpdFontFamily::REGULAR);
-    assert(scope.endScanAndPrewarm());
+  // A scan that skips more fonts than it can track must never overreport the total.
+  const auto runWide = [&fonts](int skippedCount, int repeatedFonts, int repeats) -> std::string {
+    std::array<SdCardFont, 24> wideFonts;
+    std::map<int, SdCardFont*> sd{
+        {SD_ID, &wideFonts[0]}, {SD_ID_B, &wideFonts[1]}, {SD_ID_C, &wideFonts[2]}, {SD_ID_D, &wideFonts[3]}};
+    for (int i = 0; i < skippedCount; i++) sd[SD_ID_SKIP - i] = &wideFonts[4 + i];
+    FontCacheManager wide(fonts, sd);
+    FontDecompressor decompressor;
+    wide.setFontDecompressor(&decompressor);
+    arrayCodepoints.clear();
+    utf8Text.clear();
+    cjkScanLogLines() = 0;
+    cjkScanLog().clear();
+    {
+      auto scope = wide.createPrewarmScope();
+      wide.recordText("中", SD_ID, EpdFontFamily::REGULAR);
+      wide.recordText("一", SD_ID_B, EpdFontFamily::REGULAR);
+      wide.recordText("丁", SD_ID_C, EpdFontFamily::REGULAR);
+      wide.recordText("七", SD_ID_D, EpdFontFamily::REGULAR);
+      for (int i = 0; i < skippedCount; i++) wide.recordText("字", SD_ID_SKIP - i, EpdFontFamily::REGULAR);
+      for (int r = 0; r < repeats; r++) {
+        for (int i = 0; i < repeatedFonts; i++) {
+          wide.recordText("字", SD_ID_SKIP - (skippedCount - 1 - i), EpdFontFamily::REGULAR);
+        }
+      }
+      assert(scope.endScanAndPrewarm());
+    }
+    assert(cjkScanLogLines() == 1);
+    assert(arrayCodepoints[&wideFonts[0]].size() == 1);
+    assert(utf8Text[&wideFonts[1]] == "一" && utf8Text[&wideFonts[2]] == "丁" && utf8Text[&wideFonts[3]] == "七");
+    return cjkScanLog();
+  };
+
+  // Exactly MAX_TRACKED distinct skipped fonts, some recorded five times: exact 16.
+  const auto exactLog = runWide(CjkScanTextGroups::MAX_TRACKED, 4, 5);
+  std::printf("skipped-exact: %s", exactLog.c_str());
+  assert(exactLog.find("skipped 16 font(s)") != std::string::npos);
+  assert(exactLog.find("skipped 16+") == std::string::npos);
+  assert(exactLog.find(" (+more)") != std::string::npos);
+
+  // Two more distinct fonts than MAX_TRACKED, repeated five times each: the total
+  // becomes a lower bound, never the inflated 26 the old accumulator produced.
+  const auto boundLog = runWide(CjkScanTextGroups::MAX_TRACKED + 2, 3, 5);
+  std::printf("skipped-bound: %s", boundLog.c_str());
+  assert(boundLog.find("skipped 16+ font(s)") != std::string::npos);
+  for (int inflated = 17; inflated <= 40; inflated++) {
+    assert(boundLog.find("skipped " + std::to_string(inflated)) == std::string::npos);
   }
-  const auto& cpsA = arrayCodepoints[&font];
-  std::printf("five-SD A=%s B=%s C=%s D=%s E=%s log=%d\n", describe(cpsA).c_str(), utf8Text[&secondFont].c_str(),
-              utf8Text[&fontC].c_str(), utf8Text[&fontD].c_str(), utf8Text[&fontE].c_str(), cjkScanLogLines());
-  assert(cpsA.size() == 1 && cpsA[0] == 0x4E2D);
-  assert(utf8Text[&secondFont] == "一" && utf8Text[&fontC] == "丁" && utf8Text[&fontD] == "七");
-  assert(utf8Text[&fontE].empty() && arrayCodepoints[&fontE].empty());
-  for (const auto& [id, text] : utf8Text) assert(text.find("万") == std::string::npos);
-  assert(cjkScanLogLines() == 1);
+  assert(boundLog.find(" (+more)") != std::string::npos);
 }
