@@ -27,6 +27,14 @@ def extract_scan_block() -> str:
     return text[start + len(BEGIN) : stop]
 
 
+def advance_table_limit() -> int:
+    header = (root / "lib" / "EpdFont" / "SdCardFont.h").read_text(encoding="utf-8")
+    match = re.search(r"ADVANCE_CACHE_LIMIT\s*=\s*(\d+)", header)
+    if not match:
+        raise SystemExit("ADVANCE_CACHE_LIMIT not found in SdCardFont.h")
+    return int(match.group(1))
+
+
 def check_wiring() -> None:
     text = source.read_text(encoding="utf-8")
     match = re.search(r"int SdCardFont::buildAdvanceTableRange\([^\{]+\{(?P<body>.*?)\n\}\n", text, re.S)
@@ -35,8 +43,10 @@ def check_wiring() -> None:
     body = match.group("body")
     required = [
         "AdvanceTableScan scan;",
-        "scan.appendText(asCStr(*it), flush);",
+        "scan.appendText(asCStr(*it), flush, known);",
+        "scan.appendText(extraText, flush, known);",
         "scan.finish(flush);",
+        "advanceTableLookup(si, codepoint, nullptr)",
         "if (scan.hitCap)",
         "uint32_t tail[2];",
     ]
@@ -77,6 +87,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
             "-Wextra",
             "-pedantic",
             f"-I{temp}",
+            f"-DADVANCE_TABLE_LIMIT={advance_table_limit()}",
             f"-I{root / 'lib/Utf8'}",
             str(test_source),
             str(root / "lib/Utf8/Utf8.cpp"),

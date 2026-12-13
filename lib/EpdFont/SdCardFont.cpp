@@ -49,6 +49,8 @@ const char* asCStr(const char* s) { return s; }
 // --- advance table scan ---
 // Unique codepoints are collected in a fixed window so a long page never needs
 // one large contiguous block; every full window is handed to the flush callback.
+// Codepoints already counted by an earlier window are skipped via `known`, so
+// repeated text cannot consume the 4096-codepoint budget.
 constexpr uint32_t ADVANCE_SCAN_WINDOW = 256;
 constexpr uint32_t ADVANCE_SCAN_MAX_CODEPOINTS = 4096;
 
@@ -60,8 +62,8 @@ struct AdvanceTableScan {
   bool sawSpace = false;
   bool sawHyphen = false;
 
-  template <typename Flush>
-  void appendText(const char* text, Flush&& flush) {
+  template <typename Flush, typename Known>
+  void appendText(const char* text, Flush&& flush, Known&& known) {
     const auto* p = reinterpret_cast<const unsigned char*>(text);
     while (*p && !hitCap) {
       const uint32_t cp = utf8NextCodepoint(&p);
@@ -79,6 +81,8 @@ struct AdvanceTableScan {
         flush(codepoints, count);
         count = 0;
       }
+      // Checked after the flush so freshly flushed codepoints count as seen.
+      if (known(cp)) continue;
       if (accepted == ADVANCE_SCAN_MAX_CODEPOINTS) {
         hitCap = true;
         return;
@@ -1656,12 +1660,19 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
     std::sort(codepoints, codepoints + cpCount);
     totalMissed += fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
   };
+  // Already in the advance table means already counted; the table drops its sorted tail past its cap.
+  const auto known = [this, styleMask](uint32_t codepoint) {
+    for (uint8_t si = 0; si < MAX_STYLES; si++) {
+      if ((styleMask & (1 << si)) && styles_[si].present && advanceTableLookup(si, codepoint, nullptr)) return true;
+    }
+    return false;
+  };
 
   for (auto it = begin; it != end && !scan.hitCap; ++it) {
-    scan.appendText(asCStr(*it), flush);
+    scan.appendText(asCStr(*it), flush, known);
   }
   if (extraText && !scan.hitCap) {
-    scan.appendText(extraText, flush);
+    scan.appendText(extraText, flush, known);
   }
   scan.finish(flush);
 
