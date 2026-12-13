@@ -31,6 +31,7 @@ FIXTURE = ROOT / "test" / "sd_font_pixel_fixture.json"
 SCREENSHOT_MARKER = b"SCREENSHOT_START:"
 SCREENSHOT_END = b"SCREENSHOT_END"
 PAGE_RENDER = re.compile(r"\[ERS\]\s+Page render")
+INTERACTIVE = re.compile(r"\[ERS\]\s+Interactive page render")
 BOOK = re.compile(r"\[HOME\] Opening recent book: (.*)")
 VERSION = re.compile(r"Starting CrossPoint version (.*)")
 
@@ -39,32 +40,65 @@ class FrameReader:
     """Splits a serial byte stream into log lines and whole screenshot payloads.
 
     `SCREENSHOT_START:<n>` announces exactly n raw bytes; everything else is line
-    oriented. Markers are kept as lines so callers can still see them, and the payload
-    is handed over as one object, so framing never depends on scanning for text inside
-    the frame.
+    oriented. Markers stay visible as lines, the payload is handed over as one object,
+    and a payload is only accepted after the declared length AND the closing marker are
+    both seen -- a short frame must fail instead of silently eating the marker.
+
+    Lines queue up until a caller takes them; `take_line()` only ever matches what is
+    already queued, and `drain()` is how the caller throws away everything that arrived
+    before a new page turn.
     """
+
+    GENERATION = re.compile(r"Interactive page render \(generation (\d+)\)")
 
     def __init__(self):
         self.buffer = bytearray()
         self.lines: deque[str] = deque()
         self.frames: deque[bytes] = deque()
+        self.errors: deque[str] = deque()
+        self.bytes_fed = 0
+        self.generation = 0
         self._payload_size = -1
         self._payload = bytearray()
 
     def feed(self, chunk: bytes) -> None:
-        if chunk:
-            self.buffer.extend(chunk)
+        if not chunk:
+            return
+        self.bytes_fed += len(chunk)
+        self.buffer.extend(chunk)
         self._consume()
+
+    def _framing_error(self, message: str) -> None:
+        self.errors.append(message)
+        self._payload = bytearray()
+        self._payload_size = -1
 
     def _consume(self) -> None:
         while True:
             if self._payload_size >= 0:
-                take = self._payload_size - len(self._payload)
-                if take > 0:
+                need = self._payload_size - len(self._payload)
+                if need > 0:
+                    # A payload that begins with the closing marker means the declared
+                    # length is wrong; take it as a framing error instead of stealing 'S'.
+                    if self.buffer.startswith(SCREENSHOT_END):
+                        self._framing_error(
+                            f"frame truncated: {len(self._payload)} of {self._payload_size} declared bytes, "
+                            f"end marker found early")
+                        continue
+                    take = min(need, len(self.buffer))
                     self._payload.extend(self.buffer[:take])
                     del self.buffer[:take]
-                    if len(self._payload) < self._payload_size:
+                    if need > take:
                         return
+                if self.buffer.startswith(b"\r\n"):
+                    del self.buffer[:2]
+                elif self.buffer.startswith(b"\n"):
+                    del self.buffer[:1]
+                if not self.buffer.startswith(SCREENSHOT_END):
+                    self._framing_error(
+                        f"frame of {self._payload_size} declared bytes has no closing marker "
+                        f"(next bytes: {bytes(self.buffer[:16])!r})")
+                    continue
                 self.frames.append(bytes(self._payload))
                 self._payload = bytearray()
                 self._payload_size = -1
@@ -77,9 +111,8 @@ class FrameReader:
                 text = self.buffer[:line_end].decode("utf-8", errors="replace").rstrip("\r")
                 del self.buffer[: line_end + 1]
                 self.lines.append(text)
-                size_text = text[len(SCREENSHOT_MARKER) :].strip()
                 try:
-                    self._payload_size = int(size_text)
+                    self._payload_size = int(text[len(SCREENSHOT_MARKER) :].strip())
                 except ValueError:
                     self._payload_size = -1
                 continue
@@ -90,12 +123,29 @@ class FrameReader:
             if text:
                 self.lines.append(text)
 
-    def next_line(self) -> str | None:
-        return self.lines.popleft() if self.lines else None
+    def take_line(self, predicate, min_generation: int | None = None) -> str | None:
+        """Match only lines that are already queued; stale renders can never satisfy it."""
+        while self.lines:
+            line = self.lines.popleft()
+            match = self.GENERATION.search(line)
+            if match:
+                self.generation = max(self.generation, int(match.group(1)))
+            # The floor applies to the high-water generation, so a page-render line
+            # that arrived before the new render started can never satisfy a turn.
+            if min_generation is not None and self.generation < min_generation:
+                continue
+            if predicate(line):
+                return line
+        return None
 
-    def next_frame(self) -> bytes | None:
+    def take_frame(self) -> bytes | None:
         return self.frames.popleft() if self.frames else None
 
+    def discard_pending(self) -> None:
+        """Drop everything queued so far; the generation high-water mark is kept."""
+        self.lines.clear()
+        self.frames.clear()
+        self.errors.clear()
 
 class Device:
     def __init__(self, port: str):
@@ -121,27 +171,49 @@ class Device:
             if chunk:
                 self.reader.feed(chunk)
 
-    def wait_for(self, predicate, timeout: float, description: str) -> str:
-        """Return the first line seen *from now on* that matches; old lines never count."""
+    def settle(self, quiet: float = 0.35, limit: float = 8.0) -> None:
+        """Read until the link goes quiet, then throw away everything that arrived."""
+        deadline = time.monotonic() + limit
+        last_data = time.monotonic()
+        while time.monotonic() < deadline:
+            before = self.reader.bytes_fed
+            self.pump(0.06)
+            if self.reader.bytes_fed != before:
+                last_data = time.monotonic()
+            elif time.monotonic() - last_data >= quiet:
+                break
+        self.reader.discard_pending()
+
+    def wait_for(self, predicate, timeout: float, description: str, min_generation: int | None = None) -> str:
+        """Match only data that arrives after this call; stale log lines can never satisfy it."""
         deadline = time.monotonic() + timeout
         recent: deque[str] = deque(maxlen=20)
         while time.monotonic() < deadline:
+            if self.reader.errors:
+                raise RuntimeError(self.reader.errors.popleft())
             self.pump(0.2)
-            while (line := self.reader.next_line()) is not None:
-                recent.append(line)
-                if predicate(line):
-                    return line
-        raise RuntimeError(f"timeout waiting for {description}; recent lines:\n" + "\n".join(recent))
+            line = self.reader.take_line(predicate, min_generation)
+            if line is not None:
+                return line
+            while (extra := self.reader.take_line(lambda _line: True)) is not None:
+                recent.append(extra)
+        raise RuntimeError(f"timeout waiting for {description} (generation floor {min_generation}); "
+                           "recent lines:\n" + "\n".join(recent))
 
     def send(self, command: str) -> None:
         self.serial.write(command.encode() + b"\n")
 
     def screenshot(self, timeout: float = 40.0) -> bytes:
+        """Return a frame that arrived after this call; queued frames are never reused."""
+        self.reader.frames.clear()
         self.send("CMD:SCREENSHOT")
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if self.reader.errors:
+                raise RuntimeError(self.reader.errors.popleft())
             self.pump(0.2)
-            if (frame := self.reader.next_frame()) is not None:
+            frame = self.reader.take_frame()
+            if frame is not None:
                 return frame
         raise RuntimeError("timeout waiting for the framebuffer dump")
 
@@ -158,19 +230,29 @@ def capture(args: argparse.Namespace) -> dict:
 
         pages = []
         for index in range(args.pages):
-            # Only lines that arrive after this turn count, so a render left over from
-            # the previous page can never be mistaken for this one.
+            # Nothing that arrived before this turn may satisfy it: clear the queues,
+            # then require a render generation above the high-water mark we saw so far.
+            device.settle()
+            baseline = device.reader.generation
+            bytes_before = device.reader.bytes_fed
             device.send("CMD:INPUT:RIGHT:TAP")
+            device.wait_for(lambda line: INTERACTIVE.search(line), 30, f"render start {index + 1}",
+                            min_generation=baseline + 1)
             device.wait_for(lambda line: PAGE_RENDER.search(line), 30, f"page render {index + 1}")
             device.pump(args.settle)
             frame = device.screenshot()
             pages.append({
                 "page": index + 1,
+                "generation": device.reader.generation,
+                "generation_baseline": baseline,
+                "bytes_before_turn": bytes_before,
+                "bytes_after_capture": device.reader.bytes_fed,
                 "captured_at_s": round(time.monotonic(), 3),
                 "sha256": hashlib.sha256(frame).hexdigest(),
                 "length": len(frame),
             })
-            print(f"page {index + 1}: {len(frame)} B sha256={pages[-1]['sha256'][:16]}", flush=True)
+            print(f"page {index + 1}: generation {pages[-1]['generation']} ({len(frame)} B) "
+                  f"sha256={pages[-1]['sha256'][:16]}", flush=True)
         match = BOOK.search(book_line)
         return {
             "firmware": VERSION.search(version).group(1),
