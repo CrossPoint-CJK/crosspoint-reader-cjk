@@ -4,58 +4,61 @@
 
 ## 度量（开工前实测，改动后对比）
 
-| 指标 | 现状（实测/静态统计） | 目标 | 测量方式 |
+| 指标 | 现状（静态统计，可复现命令见右列） | 目标 | 测量方式 |
 |---|---|---|---|
-| 内置 CJK 字形表字节 | 798,750 B（8/10/12 各 2 款 + 20px） | 去掉无人引用的 61,610 B | 统计 `lib/GfxRenderer/cjk_ui_font_*.h` 三个数组长度 |
-| 12pt 内置 CJK 单字 flash 读 | ≈1,196 次（每像素 1 次 + 全零扫描 + 表查找） | ≤200 次 | 主机计数测试（`pgm_read_byte` 桩计数） |
-| 内置 CJK 单字二分查找 | 4 次（hasGlyph + width + glyph + width） | ≤1 次 | 同上 |
-| `truncatedText` 每次调用堆分配 | 2 + log2(n) 次，尺寸离散 | ≤2 次，与长度无关 | 主机 `operator new` 计数 |
-| CJK 页翻页 `total=` 中位数 | 待真机基线（T6） | 下降 ≥20% | device_test 固件 + 串口日志 |
+| 内置 CJK 字形表字节 | 798,750 B = 60,600（20px 位图）+ 1,010（20px 宽度）+ 735,120（8/10/12 共 6 张） | 去掉无人引用的 61,610 B | `python3 scripts/check_dead_cjk_font_tables.py --report`（T2 建，逐表打印三类数组字节数） |
+| 12pt 内置 CJK 单字 flash 读 | ≈1,196 次 = 逐像素 `pgm_read_byte` 1,156 + 全零预扫描 ≤170 + 表查找 ≈20，样本 U+4E2D | ≤200 次 | 主机计数测试，桩 `pgm_read_byte` 计数（T3 建） |
+| 内置 CJK 单字二分查找 | 4 次（hasGlyph、width、glyph、width） | ≤1 次/字/次 drawText | 主机计数测试（T4 建） |
+| `truncatedText` 每次调用堆分配 | 2 + log2(n) 次，尺寸离散 | ≤2 次且与长度无关 | 主机 `operator new` 计数（T5 建） |
+| CJK 页翻页 `total=` 中位数 | 待真机基线（T6） | 中位数下降 ≥20%，20 页有效样本 | device_test 固件 + 串口日志，口径见 T6 |
 
 ## 任务
 
 ### T1 门禁 runner
 - 建 `test/run_gate.py`：读 `test/gate_tests.txt`，跑 clang-format 检查、生成前置产物、机械检查脚本、`git diff --check`；默认再加 `pio run -e default`，`--fast` 跳过构建。pio 依次从 `PLATFORMIO`、PATH、主检出 `.venv/bin/pio` 查找。
-- 完成标准：`python3 test/run_gate.py --fast` 在干净主分支退出 0；在 `.cindy-worktrees/dev-1` 里跑同样命令也退出 0。
+- 完成标准：`python3 test/run_gate.py --fast` 与不带参数的全量 `python3 test/run_gate.py`（含 `pio run -e default`）在本任务 worktree 都退出 0；pio 缺失时全量模式必须报错退出 1，不静默跳过。
 - 依赖：无。改动文件：`test/run_gate.py`。
 
 ### T2 删除 20px 表的死数据
 - `lib/GfxRenderer/cjk_ui_font_20.h` 的 `CJK_UI_GLYPHS` 与 `CJK_UI_GLYPH_WIDTHS` 无任何调用方（只有 `hasCjkUiGlyph` 与尺寸常量在用），删掉这两个数组与 `getCjkUiGlyph`/`getCjkUiGlyphWidth`，保留 codepoints、尺寸常量与 `hasCjkUiGlyph`。
 - 生成器模板 `scripts/generate_cjk_ui_font.py` 同步：20px 不再可能被重新生成成带位图的形态；若该表已不由生成器维护，在头注释写清来源。
-- 新增 `scripts/check_dead_cjk_font_tables.py`：断言每个 `cjk_ui_font_*.h` 里的位图/宽度数组都被 `lib/` 或 `src/` 引用到，否则非 0 退出；在改动前后各跑一次留证据。
-- 完成标准：`python3 scripts/check_cjk_ui_font_charset.py` 与新增检查脚本均退出 0；`python3 test/run_gate.py --fast` 退出 0；`pio run -e default` 通过。
+- 新增 `scripts/check_dead_cjk_font_tables.py`：对每个 `cjk_ui_font_*.h` 找出其中的位图/宽度数组（按变量名与字节数识别，不靠固定表名），断言它们能在 `lib/` 与 `src/` 的 `.cpp` 里找到引用，否则非 0 退出；`--report` 打印每张表的码位/宽度/位图字节数（度量表就靠它复现）。脚本落在 `scripts/check_*.py` 通配里，门禁会自动跑到。
+- 守恒：61,610 B = 60,600（`CJK_UI_GLYPHS`）+ 1,010（`CJK_UI_GLYPH_WIDTHS`），删完由脚本 `--report` 证明。
+- 只碰 UI 内置字表，不碰 reader 字体路径与 SD 字体路径。
+- 完成标准：`python3 scripts/check_cjk_ui_font_charset.py`、`python3 scripts/check_ui_ascii_symbol_font_path.py`、`python3 scripts/check_dead_cjk_font_tables.py` 均退出 0；`python3 test/run_gate.py --fast` 退出 0；`pio run -e default` 通过；改动前 `check_dead_cjk_font_tables.py` 的 rc=1 原始输出贴进回报。
 - 依赖：无。改动文件：`lib/GfxRenderer/cjk_ui_font_20.h`、`scripts/`。
 
 ### T3 内置 CJK 字形按行读 flash
-- `renderBuiltinCjkGlyph`（`lib/GfxRenderer/GfxRenderer.cpp`）改为每行读一次字节、按位展开，替换"每像素一次 `pgm_read_byte`"；全零扫描与绘制共用同一遍读取，不重复扫。
-- 保持像素结果与 advance 完全一致（含 baseline、宽度、空白字形跳过）。
-- 新增主机计数测试：用 `pgm 桩 + 计数` 统计单字 flash 读次数，断言 12pt ≤200，并与改动前的实现对比（改动前 ≈1,196）。
-- 完成标准：新增测试在改动后通过、在改动前的实现上失败（把旧实现留在测试里做对照）；`pio run -e default` 通过；真机 CJK 界面正常、翻页不变慢。
+- `renderBuiltinCjkGlyph`（`lib/GfxRenderer/GfxRenderer.cpp`）改为逐行处理：每行的每个字节只 `pgm_read_byte` 一次（12pt `bytesPerRow=5`，即每行 5 次），按位展开；全零判断与绘制复用同一遍读取。
+- 保持像素结果与 advance 完全一致（baseline、实际宽度、空白字形跳过）。
+- 新增主机测试：桩 `pgm_read_byte` 计数，固定样本 U+4E2D 与一个空白字形，断言 12pt 单字 flash 读 ≤200；像素一致性用改动前采集并存进测试的帧缓冲哈希 fixture 比对，不是把旧算法抄一份进测试。
+- 完成标准：主机测试退出 0；fixture 哈希与改动前一致；`pio run -e default` 通过；真机中文界面逐页翻过无缺字、无错位（耗时由 T6 记）。
 - 依赖：T1。改动文件：`lib/GfxRenderer/GfxRenderer.cpp`、`test/`。
 
 ### T4 去掉渲染阶段的重复二分查找
 - `TextFallbackGlyph` 携带已解析的内置字形指针与 advance，`renderTextFallback` 不再重查（现在每字 4 次二分）。
 - 未预热的 `halfScale` 路径保持现有缩放语义；SD/外部字体路径不变。
-- 完成标准：主机测试证明同一字符一次 drawText 内 `findGlyphIndex` 调用 ≤1 次；像素输出与 T3 后一致；`pio run -e default` 通过。
-- 依赖：T3。改动文件：`lib/GfxRenderer/GfxRenderer.cpp`、`lib/GfxRenderer/GfxRenderer.h`、`test/`。
+- 覆盖 8/10/12pt × regular/bold，以及 halfScale 未预热路径、缺字与空白字形。
+- 完成标准：主机测试证明同一字符一次 drawText 内 `findGlyphIndex` 调用 ≤1 次（六个字号/字重组合各一条）；帧缓冲哈希与 T3 后的 fixture 一致；`pio run -e default` 通过。
+- 依赖：T3（同一文件，串行）。改动文件：`lib/GfxRenderer/GfxRenderer.cpp`、`lib/GfxRenderer/GfxRenderer.h`、`test/`。
 
 ### T5 `truncatedText` 去掉每步堆分配
 - 非 SD 路径的二分不再每步构造 `candidate` 字符串：用前缀宽度累加 + 省略号宽度算术比较；`item` 直接引用调用方文本，不复制。
 - 边界（空串、纯 ASCII、RTL 分支、`maxWidth<=0`）行为不变。
-- 完成标准：主机 `operator new` 计数测试证明每次调用分配次数 ≤2 且与文本长度无关；`test/run_gfx_truncated_text_binary_search_test.py` 通过；`pio run -e default` 通过。
-- 依赖：T1。改动文件：`lib/GfxRenderer/GfxRenderer.cpp`、`test/`。
+- 完成标准：主机 `operator new` 计数对 0/ASCII/CJK/长串/RTL/`maxWidth<=0` 六个输入各断言 ≤2 次分配；`test/run_gfx_truncated_text_binary_search_test.py` 通过；`pio run -e default` 通过。
+- 依赖：T4（T3/T4/T5 都改 `GfxRenderer.cpp`，必须串行，T5 排在 T4 合并之后）。改动文件：`lib/GfxRenderer/GfxRenderer.cpp`、`test/`。
 
 ### T6 真机翻页基线与回归
 - 写 `test/run_device_cjk_bench.py`：用 `device_test` 固件经串口注入翻页，采集 `Page render: prewarm=…bw_render=…display=…total=…` 的中位数与最大值；输出 markdown 表。
-- 记录改动前基线，T3/T4 合并后再测一次，写进 TASKS.md 顶部度量表。
-- 需要人提供：SD 卡里已有的中文 EPUB（一份即可）；没有就用内置 CJK 界面的设置页翻页代替，并注明口径。
-- 完成标准：两次测量结果与统计口径都在 TASKS.md 顶部，命令可复现。
+- 口径：同一设备、同一 `device_test` 固件版本，翻 20 页同一本中文 EPUB，取 `total=` 中位数与最大值；固件 commit 哈希、书籍路径、注入方式写进输出表。基线在 T3/T4 合并前采集。
+- 没有中文 EPUB 时退化口径：切到简体中文界面，在同一设置列表页翻 20 页，同样采 `total=`；报告注明"非阅读页口径"。
+- 完成标准：两次测量结果与统计口径都在 TASKS.md 顶部，命令可复现；中位数与最大值都记录，不只比中位数。
 - 依赖：T1。改动文件：`test/`。
 
 ### T7 文档
 - `docs/fork-features.md` 增补：内置 CJK 字形表的链接约束（哪张表允许删位图、为什么 20px 只留 codepoints）、渲染热路径禁止逐像素 flash 读与逐字符堆分配；`docs/cjk-fonts.md` 补一段给字体维护者的说明。
 - 完成标准：`python3 test/run_gate.py --fast` 退出 0；文档改动只新增约束，不改既有不变量。
-- 依赖：T2、T3、T4。
+- 依赖：T2、T3、T4、T5。
 
 ## 状态
 
