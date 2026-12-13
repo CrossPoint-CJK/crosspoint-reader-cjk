@@ -1,5 +1,6 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#include <OomSafeNet.h>
 
 // Global HalDisplay instance
 HalDisplay display;
@@ -60,6 +61,8 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
 }
 
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
+  // The refresh owns the panel bus until it completes; never reclaim inside it.
+  OomSafeNet::CriticalSection criticalSection;
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -68,6 +71,7 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
 }
 
 void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
+  OomSafeNet::CriticalSection criticalSection;
   einkDisplay.displayWindow(x, y, w, h, turnOffScreen);
 }
 

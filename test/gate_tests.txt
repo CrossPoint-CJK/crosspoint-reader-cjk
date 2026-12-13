@@ -65,3 +65,4 @@ run_web_navigation_test.py
 run_webserver_low_memory_test.py
 run_wifi_api_streaming_test.py
 run_token_growth_wiring_test.py
+run_oom_safety_net_test.py

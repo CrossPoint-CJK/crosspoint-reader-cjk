@@ -14,6 +14,7 @@
 #include <HalTiltSensor.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <OomSafeNet.h>
 #include <SPI.h>
 #include <WiFi.h>
 #include <builtinFonts/all.h>
@@ -374,8 +375,23 @@ void setupDisplayAndFonts(bool seamless = false) {
   LOG_DBG("MAIN", "Fonts setup");
 }
 
+namespace {
+
+void releaseRebuildableCaches() {
+  // Glyph caches only: rebuildable from the installed font, never the framebuffer,
+  // never a page that is being deserialized.
+  FontManager::getInstance().releaseGlyphCaches();
+}
+
+}  // namespace
+
 void setup() {
   BoardConfig::holdPowerRails();
+
+  // Hold a last-resort arena and register the rebuildable caches that a failed
+  // allocation may free before giving up.
+  OomSafeNet::reserve(7 * 1024);
+  OomSafeNet::addReclaimSource("glyphs", releaseRebuildableCaches);
 
   t1 = millis();
 
