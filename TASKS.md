@@ -429,3 +429,19 @@ total 中位 4.3 s   MinFree 1344 B   MaxAlloc 3828 B   abort 1 次
 3. `ParsedText.cpp:159-177`：64 个断点上限在**健康堆也吞断点**（200 B 缓冲可装 66 个三字节汉字 / 65 个断点）。应按 `MAX_WORD_SIZE` 定容（例 256 项 = 512 B 栈），超限才退化。
 
 结论：T28 的准入覆盖面还不够，需与 T31（全局 OOM 安全网）一起收口后再上机验。
+
+## 2026-12-14 收口：崩溃硬化的现状与建议
+
+**已完成并合入**：`ParsedText.cpp:620` 的逐词 `std::string`（T15）——真机上那一处不再崩。
+
+**已修但未合**（reviewer 有未解决的阻断）：
+- T28（`a2ae7844`）：token 六向量 + arena + CJK 断点准入；遗留三处算术/覆盖问题（arena 按 `capacity×2` 而非 `size+bytes+1`；`hyphenateWordAtIndex` 绕过准入；64 断点上限在健康堆也吞断点）。
+- T30（`8a808266`）：prewarm 入口 4 KiB 准入（884/456 现场直接返回 `PREWARM_FAILED`，走 overflow）。
+- T25（`bce2e1cd`）：空闲预建；在密集 section 上无效（上下文本身 20–30 KiB 装不下）。
+
+**已备好但未接线**：T31（`b929cd60`）——`OomSafeNet` 纯模块 + 主机测试（预留区、单次回收、临界区深度、双释保护、二次失败返回 nullptr），**未覆盖全局 `operator new`、无调用点**。接线前置：tier2 回收回调注册、五条临界区标记（`HalFile` 内缓存、SPI 事务边界、`Section` 读文件段、prewarm 整段、activity 层回调）、端到端故障注入。
+
+**真机实测崩点链**（同一本密集中文，24 页，设备最低到 `MaxAlloc 628 B`）：
+`ParsedText:620` → `:411` → `:162` → `SdCardFont::prewarmStyle` → `Section::loadPage/PageLine::deserialize`。
+
+**结论**：不是单点 bug，而是中文密排 + 12pt + SD 字体的瞬时峰值超过可用堆。建议下一轮优先做**降峰值**的产品级方案（密集中文页自动降字号 / 单段字数上限 / 低内存显式提示），而不是继续在分配层逐个打补丁。
