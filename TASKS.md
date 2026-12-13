@@ -113,3 +113,14 @@ dev-2 把改动前后各构建一次对比：**固件 Flash 字节完全相同�
 - `scripts/git_branch.py` 把分支名拼进 `CROSSPOINT_VERSION`，`esp_app_desc_t.version` 是 `char[32]`；分支名 `chore/T2-drop-20px-bitmaps`（37 字符）直接编译失败。凡是长分支名的工作树都构建不了，必须先修。
 - 完成标准：`test/run_git_branch_version_len_test.py` 通过（短名不变、长名截到 ≤31、非 ASCII 不产生坏字节）；在临时 40 字符分支上 `pio run -e default` 通过。
 - 依赖：无。改动文件：`scripts/git_branch.py`、`test/`、`test/gate_tests.txt`。
+
+## 全程约束：改完要能扛住上游同步
+
+用户明确要求：上游版本更新后这些优化仍然可用。所以本批所有条目按以下方式写：
+
+1. **新逻辑优先放仓库自有新文件**（`BuiltinCjkGlyphBlit.h`、`CjkCodepointScan.h`、`scripts/check_*.py`、`test/run_*`），上游共享文件里只留最小、可机读的接入点。
+2. 上游文件里的改动只许可三类：删掉被替换的旧实现块、加一次调用、加一个新增（不改变既有签名/默认值）。**不重命名、不移动、不重排、不顺手格式化邻行**，让合并冲突面尽量小。
+3. 每个条目回报必须带「上游合并时要保留的点」：碰了哪些上游文件、各改了几行、为什么不能只放新文件。
+4. **T11** 在交付时把上面汇总进 `docs/fork-features.md`（该文件就是这个 fork 的行为契约与合并检查表），并在「Concise post-merge checklist」加一条本轮回归项。
+   - 完成标准：`docs/fork-features.md` 新增一节列出本轮 4 处上游文件改动点与验证命令；`python3 test/run_gate.py --fast` 退出 0。
+   - 依赖：T2、T3、T9、T10。
