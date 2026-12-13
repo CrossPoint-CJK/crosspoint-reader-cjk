@@ -13,6 +13,7 @@
 #   run_secure_http_header_memory_test.py
 run_build_sd_fonts_test.py
 run_calibre_removed_token_ui_test.py
+run_cjk_codepoint_scan_test.py
 run_cpfont_validator_test.py
 run_dark_mode_cover_background_test.py
 run_draw_list_value_width_reuse_test.py
