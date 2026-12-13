@@ -32,6 +32,8 @@ CONTRACTS = [
      "int buildAdvanceTable(const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount, bool includeHyphen,"),
     (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp",
      "renderer.ensureSdCardFontReady(fontId, wordArena.data(), wordOffsets.data(), static_cast<uint32_t>(size()),"),
+    # Pins the known per-token shaping cost this task does not change.
+    (ROOT / "lib" / "GfxRenderer" / "GfxRenderer.cpp", "token.assign(start, p - start);"),
 ]
 
 
