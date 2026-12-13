@@ -8,15 +8,18 @@ Exit code is 0 only when every stage passes.
 import argparse
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GATE_TESTS = ROOT / "test" / "gate_tests.txt"
 CXX_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 TAIL_LINES = 40
+BUILD_LOCK_TIMEOUT = 45 * 60
 
 
 def run(cmd, cwd=ROOT):
@@ -184,6 +187,38 @@ def resolve_pio():
     return None, None, notes
 
 
+@contextmanager
+def firmware_build_lock():
+    """Serialize PlatformIO's shared core rebuild across worktrees, not the host checks."""
+    try:
+        import fcntl
+    except ImportError:
+        print("[warn] firmware-build: fcntl unavailable; building without a shared lock", flush=True)
+        yield
+        return
+
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    path = cache / "crosspoint" / "gate-build.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def timeout(signum, frame):
+        raise TimeoutError(f"timed out after {BUILD_LOCK_TIMEOUT}s waiting for {path}")
+
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"[wait] firmware-build: another worktree is building ({path})", flush=True)
+            previous = signal.signal(signal.SIGALRM, timeout)
+            try:
+                signal.alarm(BUILD_LOCK_TIMEOUT)
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+        yield
+
+
 def stage_firmware_build():
     """Build the default ESP32-C3 firmware environment."""
     executable, source, notes = resolve_pio()
@@ -197,7 +232,11 @@ def stage_firmware_build():
         return False, "\n".join(lines)
 
     print(f"  using pio from {source}: {executable}")
-    code, out = run([executable, "run", "-e", "default"])
+    try:
+        with firmware_build_lock():
+            code, out = run([executable, "run", "-e", "default"])
+    except OSError as error:
+        return False, f"firmware build lock failed: {error}"
     if code != 0:
         return False, f"pio run -e default exited {code}\n{tail(out)}"
     return True, ""

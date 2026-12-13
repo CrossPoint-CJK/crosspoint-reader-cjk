@@ -30,6 +30,7 @@ run_font_manifest_wifi_tls_lifecycle_test.py
 run_font_network_memory_test.py
 run_font_preview_prewarm_test.py
 run_front_button_orientation_mapping_test.py
+run_gate_build_lock_test.py
 run_gfx_draw_text_glyph_reuse_test.py
 run_gfx_sd_truncation_single_pass_test.py
 run_gfx_truncated_text_binary_search_test.py
