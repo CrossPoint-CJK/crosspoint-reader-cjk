@@ -232,6 +232,10 @@ class GfxRenderer {
   void ensureSdCardFontReady(int fontId, const char* utf8Text, uint8_t styleMask = 0x0F) const;
   void ensureSdCardFontReady(int fontId, const std::vector<std::string>& words, bool includeHyphen,
                              uint8_t styleMask = 0x0F) const;
+  // Zero-copy variant for layout: words are NUL-terminated slices of a caller-owned
+  // arena addressed by wordOffsets, so no per-word std::string is built.
+  void ensureSdCardFontReady(int fontId, const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount,
+                             bool includeHyphen, uint8_t styleMask = 0x0F) const;
   // Reset only the advance-only layout table for an SD font. Page bitmap
   // prewarm data is preserved. Safe to call for non-SD fonts (no-op).
   void resetSdCardFontAdvances(int fontId) const;
