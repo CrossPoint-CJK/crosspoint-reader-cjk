@@ -43,29 +43,6 @@ inline uint16_t readU16(const uint8_t* p) { return p[0] | (p[1] << 8); }
 inline int16_t readI16(const uint8_t* p) { return static_cast<int16_t>(p[0] | (p[1] << 8)); }
 inline uint32_t readU32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24); }
 
-// Walks a null-terminated UTF-8 string and appends each unique codepoint to
-// codepoints[0..cpCount-1] via O(n²) dedup.  Returns true if the buffer
-// reached maxCount (cap hit), false if all codepoints fit.
-bool collectUniqueCodepoints(const char* text, uint32_t* codepoints, uint32_t& cpCount, uint32_t maxCount) {
-  const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
-  while (*p) {
-    uint32_t cp = utf8NextCodepoint(&p);
-    if (cp == 0) break;
-    bool found = false;
-    for (uint32_t i = 0; i < cpCount; i++) {
-      if (codepoints[i] == cp) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      if (cpCount >= maxCount) return true;
-      codepoints[cpCount++] = cp;
-    }
-  }
-  return false;
-}
-
 const char* asCStr(const std::string& s) { return s.c_str(); }
 const char* asCStr(const char* s) { return s; }
 
@@ -87,6 +64,50 @@ class ArenaWordIterator {
   const uint32_t* offsets_;
   uint32_t index_;
 };
+
+// --- advance table scan ---
+// Unique codepoints are collected in a fixed window so a long page never needs
+// one large contiguous block; every full window is handed to the flush callback.
+// There is no scan-wide cap: the advance table itself bounds useful fetching.
+constexpr uint32_t ADVANCE_SCAN_WINDOW = 256;
+
+struct AdvanceTableScan {
+  uint32_t codepoints[ADVANCE_SCAN_WINDOW];
+  uint32_t count = 0;
+  bool sawSpace = false;
+  bool sawHyphen = false;
+
+  template <typename Flush>
+  void appendText(const char* text, Flush&& flush) {
+    const auto* p = reinterpret_cast<const unsigned char*>(text);
+    while (*p) {
+      const uint32_t cp = utf8NextCodepoint(&p);
+      sawSpace = sawSpace || cp == ' ';
+      sawHyphen = sawHyphen || cp == '-';
+      bool found = false;
+      for (uint32_t i = 0; i < count; i++) {
+        if (codepoints[i] == cp) {
+          found = true;
+          break;
+        }
+      }
+      if (found) continue;
+      if (count == ADVANCE_SCAN_WINDOW) {
+        flush(codepoints, count);
+        count = 0;
+      }
+      codepoints[count++] = cp;
+    }
+  }
+
+  template <typename Flush>
+  void finish(Flush&& flush) {
+    if (count == 0) return;
+    flush(codepoints, count);
+    count = 0;
+  }
+};
+// --- end advance table scan ---
 
 // resetStyleMiniData retention bounds (see the PerStyle comment in the header).
 constexpr size_t MINI_RETAIN_MIN_FREE_HEAP = 40 * 1024;
@@ -1658,35 +1679,46 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
 
   unsigned long startMs = millis();
 
-  // +2 reserved slots for space and hyphen injected after the main scan.
-  static constexpr uint32_t MAX_UNIQUE_CODEPOINTS = 4096;
-  uint32_t* codepoints = new (std::nothrow) uint32_t[MAX_UNIQUE_CODEPOINTS + 2];
-  if (!codepoints) {
-    LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate codepoint buffer (%u bytes)", MAX_UNIQUE_CODEPOINTS * 4);
-    return -1;
-  }
-  uint32_t cpCount = 0;
-  bool hitCap = false;
+  // Fixed window: the previous buffer needed 16,384 contiguous bytes on every page.
+  AdvanceTableScan scan;
+  int totalMissed = 0;
+  bool saturationLogged = false;
+  const auto saturated = [this, styleMask]() {
+    bool anyPresent = false;
+    for (uint8_t si = 0; si < MAX_STYLES; si++) {
+      if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
+      anyPresent = true;
+      if (advanceTableSize_[si] < ADVANCE_CACHE_LIMIT) return false;
+    }
+    return anyPresent;
+  };
+  const auto flush = [&](uint32_t* codepoints, uint32_t cpCount) {
+    std::sort(codepoints, codepoints + cpCount);
+    totalMissed += fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
+    if (saturationLogged || !saturated()) return;
+    saturationLogged = true;
+    LOG_ERR("SDCF", "buildAdvanceTable: advance table saturated (%u codepoints per style), rest stays on-demand",
+            ADVANCE_CACHE_LIMIT);
+  };
 
-  for (auto it = begin; it != end && !hitCap; ++it) {
-    hitCap = collectUniqueCodepoints(asCStr(*it), codepoints, cpCount, MAX_UNIQUE_CODEPOINTS);
+  for (auto it = begin; it != end; ++it) {
+    scan.appendText(asCStr(*it), flush);
   }
-  if (extraText && !hitCap) {
-    hitCap = collectUniqueCodepoints(extraText, codepoints, cpCount, MAX_UNIQUE_CODEPOINTS);
+  if (extraText) {
+    scan.appendText(extraText, flush);
+  }
+  scan.finish(flush);
+
+  // Injected once, after the scan, so they never consume window slots.
+  uint32_t tail[2];
+  uint32_t tailCount = 0;
+  if (includeSpace && !scan.sawSpace) tail[tailCount++] = ' ';
+  if (includeHyphen && !scan.sawHyphen) tail[tailCount++] = '-';
+  if (tailCount > 0) {
+    std::sort(tail, tail + tailCount);
+    totalMissed += fetchAdvancesForCodepoints(tail, tailCount, styleMask);
   }
 
-  if (includeSpace && std::none_of(codepoints, codepoints + cpCount, [](uint32_t c) { return c == ' '; }))
-    codepoints[cpCount++] = ' ';
-  if (includeHyphen && std::none_of(codepoints, codepoints + cpCount, [](uint32_t c) { return c == '-'; }))
-    codepoints[cpCount++] = '-';
-
-  if (hitCap) {
-    LOG_ERR("SDCF", "buildAdvanceTable: unique codepoint cap (%u) hit, layout may be approximate",
-            MAX_UNIQUE_CODEPOINTS);
-  }
-  std::sort(codepoints, codepoints + cpCount);
-  int totalMissed = fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
-  delete[] codepoints;
   stats_.prewarmTotalMs = millis() - startMs;
   return totalMissed;
 }
