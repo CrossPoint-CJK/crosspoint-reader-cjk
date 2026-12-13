@@ -75,3 +75,27 @@
 - `test/run_*.py` 9 套在基线失败：4 套依赖缺失的生成物/子模块或网络（`run_external_font_display_path_test.py`、`run_files_page_vm_harness_test.py`、`run_font_manifest_streaming_test.py`、`run_generate_font_manifest_test.py`、`run_secure_http_header_memory_test.py`），其余为基线缺陷或环境（`run_sd_font_reader_size_test.py` 缺 `<algorithm>` 的 IWYU 问题等）。
 - `CjkUiFont20` 的码位集比 8/10/12 少 11 个；使用它的三条路径（`renderCharUiCjk`/`renderCharUiNonCjk`/`renderCharReader`）目前无调用方，故暂不可达。
 - `GfxRenderer::renderChar` 及其三个 helper 是死代码。
+
+## 真机实测（2026-12-13，device_test 固件，中文 EPUB）
+
+仓库根 `git log -1` 时的 master（`da4ab480` + T1 之外无改动），设备 `/dev/ttyACM0`，串口命令 `CMD:INPUT:<BUTTON>:TAP`。
+
+```
+[MEM] Free: 16064 bytes, Min Free: 7716 bytes, MaxAlloc: 11252 bytes
+[ERS] Interactive page render (generation 13)
+[INF] [ERS] SD font prewarm unavailable; rendering page through bounded overflow cache
+```
+
+翻页时每一页都走 overflow 逐字读取路径，堆余量最低到 **7,716 字节**、最大连续块 **11,252 字节** —— 低于 wolfSSL 握手需要的 21,492 字节。这与 `FontCacheManager::recordText` 把整页文本拼进 `std::string scanText_`（2KB 起步、按页增长、翻页后 `shrink_to_fit`）的形态吻合：变尺寸大块重分配正好发生在 `SdCardFont::prewarm` 申请页字形 arena 之前。
+
+## 追加任务
+
+### T8 真机证据与复测脚本（并入 T6）
+- 用本目录的实测口径：`CMD:INPUT:CONFIRM:TAP` 打开最近中文书，`CMD:INPUT:RIGHT:TAP` 翻 20 页，采集 `[ERS]`/`[MEM]` 行。
+- 完成标准：`test/run_device_cjk_bench.py` 跑一遍输出上面三类统计；基线写在 T6。
+
+### T9 扫描阶段不再拼接整页字符串
+- `FontCacheManager` 扫描时改为收集**去重码点**到固定容量数组（`SdCardFont::MAX_PAGE_GLYPHS` 上限，2KB），不再 `scanText_ += text`；给 `SdCardFont` 增加按码点数组 prewarm 的入口（内部 `prewarmStyle` 已是 `const uint32_t*` 形态）。
+- 目标：中文书页翻页时 `SD font prewarm unavailable` 消失；`[MEM] MaxAlloc` 在翻页瞬间不低于基线；单页 `Page render` 总耗时下降。
+- 完成标准：真机同一本书同一页序复测，`prewarm unavailable` 0 次（基线 10/10 次）、`MaxAlloc` 最低值 ≥ 基线 11,252、翻页 `total` 中位数下降；主机测试证明扫描阶段分配次数为 0（预分配后）。
+- 依赖：T6（脚本）、T4（同一提交线合并后）。改动文件：`lib/GfxRenderer/FontCacheManager.*`、`lib/EpdFont/SdCardFont.*`、`test/`。
