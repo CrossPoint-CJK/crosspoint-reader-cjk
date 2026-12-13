@@ -152,38 +152,37 @@ bool hasCjkBreakOpportunityBetween(const uint32_t leftCp, const uint32_t rightCp
   return true;
 }
 
-std::vector<size_t> cjkCharacterBreakByteOffsets(const std::string& text) {
-  struct CodepointBoundary {
-    uint32_t cp;
-    size_t endOffset;
-  };
+// Fixed capacity: a CJK word is at most a handful of ideographs, and this runs on the
+// layout hot path where growing a std::vector can throw bad_alloc (and, with
+// -fno-exceptions, abort the firmware). Words that would need more offsets simply get
+// no break opportunities inserted; fewer breaks is the safe degradation.
+constexpr size_t MAX_CJK_BREAK_OFFSETS = 64;
 
-  std::vector<CodepointBoundary> codepoints;
-  codepoints.reserve(text.size());
-  bool hasCjkBreakable = false;
-
+size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity) {
   const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
   const auto* const start = ptr;
+  bool hasCjkBreakable = false;
+  bool havePrevious = false;
+  uint32_t previousCp = 0;
+  uint16_t previousEnd = 0;
+  size_t count = 0;
+
   while (*ptr) {
     const uint32_t cp = utf8NextCodepoint(&ptr);
     if (cp == 0) break;
-    if (utf8IsCjkBreakable(cp)) {
-      hasCjkBreakable = true;
+    if (utf8IsCjkBreakable(cp)) hasCjkBreakable = true;
+    const size_t endOffset = static_cast<size_t>(ptr - start);
+    if (havePrevious && hasCjkBreakOpportunityBetween(previousCp, cp)) {
+      if (count == capacity) return 0;  // longer than the fixed buffer: degrade to no breaks
+      offsets[count++] = previousEnd;
     }
-    codepoints.push_back({cp, static_cast<size_t>(ptr - start)});
+    if (!havePrevious) havePrevious = true;
+    previousCp = cp;
+    previousEnd = static_cast<uint16_t>(endOffset);
   }
 
-  if (!hasCjkBreakable || codepoints.size() < 2) return {};
-
-  std::vector<size_t> allowedOffsets;
-  allowedOffsets.reserve(codepoints.size() - 1);
-  for (size_t i = 0; i + 1 < codepoints.size(); ++i) {
-    const uint32_t current = codepoints[i].cp;
-    const uint32_t next = codepoints[i + 1].cp;
-    if (!hasCjkBreakOpportunityBetween(current, next)) continue;
-    allowedOffsets.push_back(codepoints[i].endOffset);
-  }
-  return allowedOffsets;
+  if (!hasCjkBreakable) return 0;
+  return count;
 }
 
 int computeJustifyExtra(const int spareSpace, const size_t gapCount) {
@@ -267,8 +266,26 @@ bool isWordCharacter(uint32_t cp) {
 
 }  // namespace
 
+bool ParsedText::heapAllowsGrowth(const size_t bytes) {
+  if (TokenCapacityGuard::canAllocate(bytes, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) return true;
+  if (!tokenCapacityExhausted_) {
+    tokenCapacityExhausted_ = true;
+    LOG_ERR("PTX", "Heap growth refused: need=%u maxAlloc=%u free=%u tokens=%u", static_cast<unsigned>(bytes),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+  }
+  ++tokenCapacityDrops_;
+  return false;
+}
+
 void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Style style, const bool continues,
                           const bool noSpaceBefore, const bool isFocusSuffix) {
+  // The arena reallocates when it runs out of room; admit that before touching it.
+  const size_t bytesToAdd = word.size() + 1;
+  if (wordArena.size() + bytesToAdd > wordArena.capacity()) {
+    const size_t growth = (wordArena.capacity() > 0 ? wordArena.capacity() : bytesToAdd) * 2;
+    if (!heapAllowsGrowth(growth)) return;
+  }
   const size_t offset = wordArena.size();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
@@ -369,6 +386,9 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
                          const bool attachToPrevious) {
   if (inputWord.empty()) return;
 
+  // The per-word copy and NFC composition allocate; on a drained heap that reserve is
+  // one bad_alloc away from abort, so drop this word instead of growing.
+  if (!heapAllowsGrowth(inputWord.size() * 2 + 32)) return;
   std::string word = utf8ComposeNfc(std::string(inputWord));
 
   // The device fonts carry no combining-mark positioning, so EPUB text stored in NFD
@@ -435,13 +455,16 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
     return true;
   };
 
-  if (auto breakOffsets = cjkCharacterBreakByteOffsets(word); !breakOffsets.empty()) {
+  uint16_t breakOffsets[MAX_CJK_BREAK_OFFSETS];
+  const size_t breakCount = cjkCharacterBreakByteOffsets(word, breakOffsets, MAX_CJK_BREAK_OFFSETS);
+  if (breakCount > 0) {
     // CJK-heavy paragraphs can push hundreds of tiny tokens quickly when CSS toggles
     // inline styles. Reserve once up front to avoid repeated vector growth reallocations.
-    if (!ensureTokenCapacity(breakOffsets.size() + 1)) return;
+    if (!ensureTokenCapacity(breakCount + 1)) return;
     bool firstToken = true;
     size_t tokenStart = 0;
-    for (const size_t breakOffset : breakOffsets) {
+    for (size_t breakIndex = 0; breakIndex < breakCount; ++breakIndex) {
+      const size_t breakOffset = breakOffsets[breakIndex];
       if (breakOffset <= tokenStart || breakOffset > word.size()) continue;
       pushToken(word.substr(tokenStart, breakOffset - tokenStart), firstToken ? effectiveAttachToPrevious : false,
                 firstToken ? effectiveNoSpaceBefore : true, false);

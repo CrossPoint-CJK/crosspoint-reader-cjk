@@ -46,6 +46,8 @@ class ParsedText {
   std::vector<uint16_t> visualOrderScratch;
 
   std::string_view wordView(size_t index) const { return {wordArena.data() + wordOffsets[index], wordLengths[index]}; }
+  bool heapAllowsGrowth(size_t bytes);
+  // Refuses (and records once) a growth the largest free block cannot satisfy.
   void pushWord(std::string_view word, EpdFontFamily::Style style, bool continues, bool noSpaceBefore = false,
                 bool isFocusSuffix = false);
   void replaceWord(size_t index, std::string_view word);
@@ -85,6 +87,8 @@ class ParsedText {
   void setBlockStyle(const BlockStyle& blockStyle) { this->blockStyle = blockStyle; }
   BlockStyle& getBlockStyle() { return blockStyle; }
   size_t size() const { return wordOffsets.size(); }
+  // Tokens dropped because a growth request could not be admitted (diagnostics).
+  uint32_t tokenCapacityDrops() const { return tokenCapacityDrops_; }
   bool isEmpty() const { return wordOffsets.empty(); }
   void layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
                              const std::function<void(std::shared_ptr<TextBlock>)>& processLine,

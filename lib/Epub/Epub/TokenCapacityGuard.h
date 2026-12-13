@@ -19,4 +19,7 @@ constexpr bool canGrow(const size_t capacity, const size_t maxAllocBlock) {
   return maxAllocBlock >= bytesFor(capacity);
 }
 
+// Generic admission for a single container growth (arena bytes, per-word strings).
+constexpr bool canAllocate(const size_t bytes, const size_t maxAllocBlock) { return maxAllocBlock >= bytes; }
+
 }  // namespace TokenCapacityGuard
