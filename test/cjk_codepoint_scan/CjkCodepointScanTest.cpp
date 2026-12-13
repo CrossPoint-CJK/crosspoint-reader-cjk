@@ -20,6 +20,8 @@ constexpr int SD_ID_B = -38;
 constexpr int SD_ID_C = -39;
 constexpr int SD_ID_D = -40;
 constexpr int SD_ID_E = -41;
+constexpr int SD_ID_F = -42;
+constexpr int SD_ID_G = -43;
 constexpr uint32_t LIMIT = SdCardFont::MAX_PAGE_GLYPHS;
 static_assert(LIMIT == 512);
 constexpr uint8_t REGULAR_BIT = 1;
@@ -225,18 +227,22 @@ int main() {
   std::printf("mixed scope array=%d compressed=%d text=%s\n", arrayCalls, compressedCalls, compressedText.c_str());
   assert(compressedText == "AABB");
 
-  // Five SD fonts: the fifth has no slot and must never be merged into another font.
+  // Seven SD fonts: the last three have no slot and appear once in the summary log.
   SdCardFont fontC;
   SdCardFont fontD;
   SdCardFont fontE;
-  const std::map<int, SdCardFont*> allSdFonts{
-      {SD_ID, &font}, {SD_ID_B, &secondFont}, {SD_ID_C, &fontC}, {SD_ID_D, &fontD}, {SD_ID_E, &fontE}};
+  SdCardFont fontF;
+  SdCardFont fontG;
+  const std::map<int, SdCardFont*> allSdFonts{{SD_ID, &font},    {SD_ID_B, &secondFont}, {SD_ID_C, &fontC},
+                                              {SD_ID_D, &fontD}, {SD_ID_E, &fontE},      {SD_ID_F, &fontF},
+                                              {SD_ID_G, &fontG}};
   FontCacheManager wide(fonts, allSdFonts);
   FontDecompressor wideDecompressor;
   wide.setFontDecompressor(&wideDecompressor);
   arrayCodepoints.clear();
   utf8Text.clear();
   cjkScanLogLines() = 0;
+  cjkScanLog().clear();
   {
     auto scope = wide.createPrewarmScope();
     wide.recordText("中", SD_ID, EpdFontFamily::REGULAR);
@@ -244,14 +250,25 @@ int main() {
     wide.recordText("丁", SD_ID_C, EpdFontFamily::REGULAR);
     wide.recordText("七", SD_ID_D, EpdFontFamily::REGULAR);
     wide.recordText("万", SD_ID_E, EpdFontFamily::REGULAR);
+    wide.recordText("丈", SD_ID_F, EpdFontFamily::REGULAR);
+    wide.recordText("三", SD_ID_G, EpdFontFamily::REGULAR);
     assert(scope.endScanAndPrewarm());
   }
   const auto& cpsA = arrayCodepoints[&font];
-  std::printf("five-SD A=%s B=%s C=%s D=%s E=%s log=%d\n", describe(cpsA).c_str(), utf8Text[&secondFont].c_str(),
-              utf8Text[&fontC].c_str(), utf8Text[&fontD].c_str(), utf8Text[&fontE].c_str(), cjkScanLogLines());
+  std::printf("seven-SD A=%s B=%s C=%s D=%s E=%s F=%s G=%s log=%d: %s", describe(cpsA).c_str(),
+              utf8Text[&secondFont].c_str(), utf8Text[&fontC].c_str(), utf8Text[&fontD].c_str(),
+              utf8Text[&fontE].c_str(), utf8Text[&fontF].c_str(), utf8Text[&fontG].c_str(), cjkScanLogLines(),
+              cjkScanLog().c_str());
   assert(cpsA.size() == 1 && cpsA[0] == 0x4E2D);
   assert(utf8Text[&secondFont] == "一" && utf8Text[&fontC] == "丁" && utf8Text[&fontD] == "七");
   assert(utf8Text[&fontE].empty() && arrayCodepoints[&fontE].empty());
-  for (const auto& [id, text] : utf8Text) assert(text.find("万") == std::string::npos);
+  assert(utf8Text[&fontF].empty() && utf8Text[&fontG].empty());
+  for (const auto& [id, text] : utf8Text) {
+    assert(text.find("万") == std::string::npos && text.find("丈") == std::string::npos);
+    assert(text.find("三") == std::string::npos);
+  }
   assert(cjkScanLogLines() == 1);
+  assert(cjkScanLog().find("skipped 3 font(s)") != std::string::npos);
+  assert(cjkScanLog().find("-41") != std::string::npos && cjkScanLog().find("-42") != std::string::npos);
+  assert(cjkScanLog().find("-43") != std::string::npos);
 }

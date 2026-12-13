@@ -56,7 +56,11 @@ struct CjkScanTextGroups {
 
   Group groups[MAX_GROUPS];
   uint8_t count = 0;
-  bool overflowed = false;
+  // Fonts that found no slot, remembered so one summary reports each of them once.
+  static constexpr uint8_t MAX_SKIPPED = 8;
+  int skippedFonts[MAX_SKIPPED] = {};
+  uint8_t skippedCount = 0;
+  bool skippedMore = false;
 
   void reset() {
     for (auto& g : groups) {
@@ -65,7 +69,22 @@ struct CjkScanTextGroups {
       g.text.clear();
     }
     count = 0;
-    overflowed = false;
+    for (auto& id : skippedFonts) id = -1;
+    skippedCount = 0;
+    skippedMore = false;
+  }
+
+  // Records a font that found no slot; returns false when it was already recorded.
+  bool noteSkipped(int fontId) {
+    for (uint8_t i = 0; i < skippedCount; i++) {
+      if (skippedFonts[i] == fontId) return false;
+    }
+    if (skippedCount == MAX_SKIPPED) {
+      skippedMore = true;
+      return false;
+    }
+    skippedFonts[skippedCount++] = fontId;
+    return true;
   }
 
   // Drop the heap text too: a scanned page can hold several KB the C3 cannot spare.
