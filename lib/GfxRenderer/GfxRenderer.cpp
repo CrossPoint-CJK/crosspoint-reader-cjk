@@ -294,6 +294,22 @@ void GfxRenderer::ensureSdCardFontReady(int fontId, const std::vector<std::strin
   }
 }
 
+void GfxRenderer::ensureSdCardFontReady(int fontId, const char* wordArena, const uint32_t* wordOffsets,
+                                        uint32_t wordCount, bool includeHyphen, uint8_t styleMask) const {
+  auto it = sdCardFonts_.find(fontId);
+  if (it != sdCardFonts_.end()) {
+    std::string shaped;
+    for (uint32_t i = 0; i < wordCount; ++i) {
+      appendShapedRtlTokens(wordArena + wordOffsets[i], shaped);
+    }
+    int missed = it->second->buildAdvanceTable(wordArena, wordOffsets, wordCount, includeHyphen, styleMask,
+                                               shaped.empty() ? nullptr : shaped.c_str());
+    if (missed > 0) {
+      LOG_DBG("GFX", "ensureSdCardFontReady: %d glyph(s) not found", missed);
+    }
+  }
+}
+
 void GfxRenderer::resetSdCardFontAdvances(const int fontId) const {
   const auto it = sdCardFonts_.find(fontId);
   if (it != sdCardFonts_.end()) it->second->clearPersistentCache();
