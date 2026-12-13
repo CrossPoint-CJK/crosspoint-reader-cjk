@@ -151,3 +151,10 @@ dev-2 把改动前后各构建一次对比：**固件 Flash 字节完全相同�
 - 翻页间隔必须大于渲染时间，否则每次渲染被下一键打断（`lock.isStale()` 提前 return），只会出现 `Interactive page render (generation N)`，拿不到结尾的 `Page render: prewarm=… total=…`。基线口径：`--inter-key-ms 6000`，≥4 条 `total=` 样本。
 - 中文书之间堆占用差异大：同一固件、不同书，`Min Free` 观测到 7,716 B 与 4,792 B，`MaxAlloc` 10,740–11,252 B。基线必须注明书名/页序。
 - 基线数据：5 次按键 → 3 次交互渲染，3/3 `prewarm unavailable`；`buildAdvanceTable` 与 `mini bitmap` 分配失败每页都发生。
+
+## T14 门禁固件构建串行化
+
+- 现象（dev-3 实测）：多 worktree 同时 `pio run` 时共享 `$HOME/.platformio` 里的 Arduino core 正在被重建，另一棵会报 `WString.h` 缺失 / `idf_component.yml` 无法还原。
+- 做法：`test/run_gate.py` 的 firmware-build 阶段用独占 `fcntl.flock` 持共享锁（默认 `~/.cache/crosspoint/gate-build.lock`），拿不到就打印 `[wait]` 并阻塞（45 分钟上限）；非 POSIX 平台打印警告照旧执行；单实例不得多等。
+- 完成标准：`test/run_gate_build_lock_test.py` 用假 pio 证明两个 gate 实例不重叠且出现 `[wait]`；单实例无等待；全量门禁通过。
+- 依赖：T1（已合并）。改动文件：`test/run_gate.py`、`test/run_gate_build_lock_test.py`、`test/gate_tests.txt`。
