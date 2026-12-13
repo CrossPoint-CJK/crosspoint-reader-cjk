@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Utf8.h>
+#include <esp_heap_caps.h>
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "TokenCapacityGuard.h"
 #include "hyphenation/Hyphenator.h"
 
 // Arduino.h (pulled in via Logging.h) defines a function-like macro word(...).
@@ -395,10 +397,13 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
     effectiveNoSpaceBefore = true;
   }
 
+  // Grow the six parallel token vectors only when the largest free block can hold all
+  // of them: reserve() throws bad_alloc on OOM and -fno-exceptions turns that into
+  // abort(). Returns false when the paragraph has to stop adding tokens instead.
   const auto ensureTokenCapacity = [&](const size_t additionalTokens) {
-    if (additionalTokens == 0) return;
+    if (additionalTokens == 0) return true;
     const size_t requiredSize = size() + additionalTokens;
-    if (wordOffsets.capacity() >= requiredSize) return;
+    if (wordOffsets.capacity() >= requiredSize) return true;
 
     size_t newCapacity = wordOffsets.capacity();
     if (newCapacity < 16) {
@@ -408,18 +413,32 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
       newCapacity *= 2;
     }
 
+    const size_t requiredBytes = TokenCapacityGuard::bytesFor(newCapacity);
+    const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (!TokenCapacityGuard::canGrow(newCapacity, maxBlock)) {
+      if (!tokenCapacityExhausted_) {
+        tokenCapacityExhausted_ = true;
+        LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
+                static_cast<unsigned>(requiredBytes), static_cast<unsigned>(maxBlock),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+      }
+      ++tokenCapacityDrops_;
+      return false;
+    }
+
     wordOffsets.reserve(newCapacity);
     wordLengths.reserve(newCapacity);
     wordStyles.reserve(newCapacity);
     wordContinues.reserve(newCapacity);
     wordNoSpaceBefore.reserve(newCapacity);
     wordIsFocusSuffix.reserve(newCapacity);
+    return true;
   };
 
   if (auto breakOffsets = cjkCharacterBreakByteOffsets(word); !breakOffsets.empty()) {
     // CJK-heavy paragraphs can push hundreds of tiny tokens quickly when CSS toggles
     // inline styles. Reserve once up front to avoid repeated vector growth reallocations.
-    ensureTokenCapacity(breakOffsets.size() + 1);
+    if (!ensureTokenCapacity(breakOffsets.size() + 1)) return;
     bool firstToken = true;
     size_t tokenStart = 0;
     for (const size_t breakOffset : breakOffsets) {
@@ -459,7 +478,7 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
   // --- FOCUS READING LOGIC BELOW ---
 
   // Worst case: a segment boundary on each byte (highly punctuated UTF-8 text).
-  ensureTokenCapacity(word.length());
+  if (!ensureTokenCapacity(word.length())) return;
 
   // Lambda helper to process and push individual sub-segments of the string
   // Use std::string_view to avoid heap allocations when slicing
