@@ -18,7 +18,6 @@ SOURCE = r'''
 namespace {
 
 std::size_t budget = 0;
-int reserveFrees = 0;
 
 struct Header {
   std::size_t size;
@@ -40,67 +39,80 @@ void fakeFree(void* pointer) {
   std::free(header);
 }
 
-int reclaimCalls = 0;
-void onReclaim() {
-  ++reclaimCalls;
-  reserveFrees += 1000;  // stand-in for cache bytes handed back
-  budget += 1000;
-  ++reserveFrees;  // count as a free for the double-free assertion below
+int glyphReclaims = 0;
+void reclaimGlyphs() {
+  ++glyphReclaims;
+  budget += 2000;  // stand-in for the bytes a cache release hands back
+}
+
+int scratchReclaims = 0;
+void reclaimScratch() {
+  ++scratchReclaims;
+  budget += 500;
 }
 
 }  // namespace
 
 int main() {
   OomSafeNet::setAllocator({fakeAllocate, fakeFree});
+  assert(OomSafeNet::addReclaimSource("glyphs", reclaimGlyphs));
+  assert(OomSafeNet::addReclaimSource("scratch", reclaimScratch));
+  assert(OomSafeNet::reclaimSourceCount() == 2);
 
-  // 1. Failure -> relief -> retry succeeds.
-  budget = 200;
-  assert(OomSafeNet::reserve(120));
-  budget = 32;                                        // heap drained since boot
-  assert(fakeAllocate(64) == nullptr);                // sanity: it would fail
-  reserveFrees = 0;
-  void* memory = OomSafeNet::allocate(64);            // fails, frees the 120 B arena, retries
+  // 1. Failure -> tier2 reclaim -> retry succeeds.
+  budget = 16;
+  glyphReclaims = 0;
+  scratchReclaims = 0;
+  void* memory = OomSafeNet::allocate(64);
   assert(memory != nullptr);
-  assert(!OomSafeNet::hasReservation());
+  assert(glyphReclaims == 1 && scratchReclaims == 1);
   fakeFree(memory);
 
-  // 2. A deep critical section must not run the reclaim callback.
-  budget = 4096;
-  OomSafeNet::setReclaimCallback(onReclaim);
-  OomSafeNet::enterCritical();
-  OomSafeNet::enterCritical();
-  assert(OomSafeNet::criticalDepth() == 2);
-  assert(!OomSafeNet::tryRelieve());                  // no reservation, callback blocked
-  assert(reclaimCalls == 0);
-  OomSafeNet::exitCritical();
-  OomSafeNet::exitCritical();
-  assert(OomSafeNet::criticalDepth() == 0);
-  OomSafeNet::exitCritical();                         // unbalanced exit must not underflow
-  assert(OomSafeNet::criticalDepth() == 0);
-  assert(OomSafeNet::tryRelieve());
-  assert(reclaimCalls == 1);
-
-  // 3. Double-free protection: neither tier fires twice.
-  assert(!OomSafeNet::hasReclaimCallback());
-  assert(!OomSafeNet::tryRelieve());
-  assert(reclaimCalls == 1);
-  assert(OomSafeNet::reserve(256));
-  assert(OomSafeNet::tryRelieve());
-  assert(!OomSafeNet::hasReservation());
-  assert(!OomSafeNet::tryRelieve());                  // reservation already spent
-  OomSafeNet::releaseReservation();                   // releasing again is a no-op
-  assert(!OomSafeNet::hasReservation());
-
-  // 4. Second failure: both tiers spent, allocate returns null so the caller aborts.
+  // 2. A deep critical section must not reclaim at all.
   budget = 8;
-  assert(OomSafeNet::allocate(4096) == nullptr);
-  assert(OomSafeNet::allocate(4096) == nullptr);
+  glyphReclaims = 0;
+  {
+    OomSafeNet::CriticalSection outer;
+    OomSafeNet::CriticalSection inner;
+    assert(OomSafeNet::criticalDepth() == 2);
+    assert(OomSafeNet::allocate(4096) == nullptr);
+    assert(glyphReclaims == 0);
+  }
+  assert(OomSafeNet::criticalDepth() == 0);
 
-  // Healthy path keeps working.
+  // 3. Tier2 is repeatable; the reservation is released exactly once.
+  budget = 8192;
+  assert(OomSafeNet::reserve(4096));
+  budget = 8;
+  glyphReclaims = 0;
+  memory = OomSafeNet::allocate(64);          // tier2 frees enough on its own
+  assert(memory != nullptr);
+  assert(glyphReclaims == 1);
+  fakeFree(memory);
+  assert(OomSafeNet::hasReservation());       // untouched while tier2 suffices
+  assert(OomSafeNet::tryRelieve());           // tier1 releases the reservation
+  assert(!OomSafeNet::hasReservation());
+  assert(OomSafeNet::tryRelieve());           // tier2 is repeatable, tier1 is not
+  assert(!OomSafeNet::hasReservation());
+  OomSafeNet::releaseReservation();           // releasing again is a no-op
+  assert(!OomSafeNet::hasReservation());
+
+  // 4. Relief that is too small: tier2 runs once, tier1 is spent, so the request
+  //    fails and returns null for the caller to terminate.
+  budget = 0;
+  glyphReclaims = 0;
+  scratchReclaims = 0;
+  assert(OomSafeNet::allocate(4096) == nullptr);
+  assert(glyphReclaims == 1);                     // one pass, not a loop
+  assert(!OomSafeNet::hasReservation());
+
+  // 5. Healthy heap keeps working without touching any cache.
   budget = 4096;
-  void* healthy = OomSafeNet::allocate(64);
-  assert(healthy != nullptr);
-  fakeFree(healthy);
+  glyphReclaims = 0;
+  memory = OomSafeNet::allocate(64);
+  assert(memory != nullptr);
+  assert(glyphReclaims == 0);
+  fakeFree(memory);
 
   return 0;
 }
@@ -134,7 +146,9 @@ HEADER = (ROOT / "lib" / "hal" / "OomSafeNet.h").read_text(encoding="utf-8")
 for needle in ("Critical-section checklist", "HalStorage::openFileForRead", "RenderLock", "Section::loadPage"):
     if needle not in HEADER:
         raise SystemExit(f"OomSafeNet.h is missing the checklist entry: {needle}")
-if (ROOT / "lib" / "hal" / "GlobalNew.cpp").exists():
-    raise SystemExit("GlobalNew.cpp must not exist while the module is unwired")
+GLOBAL_NEW = (ROOT / "lib" / "hal" / "GlobalNew.cpp").read_text(encoding="utf-8")
+for needle in ("void* operator new(std::size_t size) {", "OomSafeNet::allocate(size)"):
+    if needle not in GLOBAL_NEW:
+        raise SystemExit(f"GlobalNew.cpp is missing: {needle}")
 
 print("OOM_SAFETY_NET_OK")
