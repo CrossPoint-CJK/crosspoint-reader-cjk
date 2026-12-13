@@ -72,16 +72,18 @@ def stage_generated_prerequisites():
 
 
 def stage_clang_format():
-    """Check the modified C/C++ files against .clang-format without editing them."""
-    code, out = run(["git", "ls-files", "-m", "-z"])
-    if code != 0:
-        return False, f"git ls-files -m exited {code}\n{tail(out)}"
-    files = [path for path in out.split("\0") if path]
-    changed = [
+    """Check staged, unstaged and untracked C/C++ files without editing them."""
+    files = set()
+    for cmd in (["git", "diff", "--name-only", "-z", "HEAD"], ["git", "ls-files", "-o", "--exclude-standard", "-z"]):
+        code, out = run(cmd)
+        if code != 0:
+            return False, f"{' '.join(cmd)} exited {code}\n{tail(out)}"
+        files.update(path for path in out.split("\0") if path)
+    changed = sorted(
         path for path in files if Path(path).suffix.lower() in CXX_SUFFIXES and (ROOT / path).is_file()
-    ]
+    )
     if not changed:
-        print("  skip no modified C/C++ files")
+        print("  skip no changed C/C++ files")
         return True, ""
 
     executable = shutil.which("clang-format")
@@ -90,10 +92,11 @@ def stage_clang_format():
             "clang-format not found in PATH; install clang-format 21+ "
             "(see AGENTS.md section 3) or add it to PATH"
         )
+    for path in changed:
+        code, out = run([executable, "--dry-run", "--Werror", "--", path])
+        if code != 0:
+            return False, f"clang-format --dry-run --Werror -- {path} exited {code}\n{tail(out)}"
     print(f"  checked {len(changed)} file(s) with {executable}")
-    code, out = run([executable, "--dry-run", "--Werror", *changed])
-    if code != 0:
-        return False, f"clang-format --dry-run --Werror exited {code}\n{tail(out)}"
     return True, ""
 
 
@@ -148,11 +151,13 @@ def stage_repo_checks():
 
 
 def stage_diff_check():
-    """Reject whitespace errors and conflict markers in the working tree diff."""
-    code, out = run(["git", "diff", "--check"])
-    if code != 0:
-        return False, f"git diff --check exited {code}\n{tail(out)}"
-    return True, ""
+    """Reject whitespace errors and conflict markers in staged and unstaged diffs."""
+    failures = []
+    for cmd in (["git", "diff", "--check", "--cached"], ["git", "diff", "--check"]):
+        code, out = run(cmd)
+        if code != 0:
+            failures.append(f"{' '.join(cmd)} exited {code}\n{tail(out)}")
+    return not failures, "\n".join(failures)
 
 
 def resolve_pio():
