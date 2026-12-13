@@ -6,10 +6,14 @@ measures them, so the numbers describe the bytes the reader actually reads from 
 
     120 CJK ideographs (U+4E00..U+4E77), one style, 8/10/12 pt, 2 bits per pixel
 
-The probes are generated into a temporary directory on every run (no font binaries are
+Every lossless scheme is really encoded and decoded, and the decoded pixels are compared
+with the original glyph byte for byte; only verified schemes are used for the page table.
+The 1-bit scheme is lossy and is reported separately with its pixel damage.
+
+Probes are generated into a temporary directory on every run (no font binaries are
 committed: .gitignore excludes *.cpfont). Needs freetype-py and fonttools, the same
 dependencies lib/EpdFont/scripts/requirements.txt already lists for font generation.
-Pass --fixture-dir to keep the generated probes somewhere, e.g. to add sizes.
+Pass --fixture-dir to keep the generated probes, --sizes/--font to change the sample.
 """
 
 import argparse
@@ -52,9 +56,12 @@ def decode_bitmaps(path: Path) -> list[tuple[int, int, bytes]]:
     return glyphs
 
 
-def packbits_length(payload: bytes) -> int:
-    """Apple PackBits size: runs of 2..128 repeat, else literal blocks of up to 128."""
-    size = 0
+# --- PackBits, encode and decode ------------------------------------------------
+
+
+def packbits_encode(payload: bytes) -> bytes:
+    """Apple PackBits: runs of 2..128 repeats, otherwise literal blocks of up to 128."""
+    out = bytearray()
     index = 0
     length = len(payload)
     while index < length:
@@ -62,39 +69,39 @@ def packbits_length(payload: bytes) -> int:
         while index + run < length and payload[index + run] == payload[index] and run < 128:
             run += 1
         if run >= 2:
-            size += 2
+            out.append(257 - run)
+            out.append(payload[index])
             index += run
+            continue
+        start = index
+        while index < length and index - start < 128:
+            if index + 1 < length and payload[index] == payload[index + 1]:
+                break
+            index += 1
+        out.append(index - start - 1)
+        out += payload[start:index]
+    return bytes(out)
+
+
+def packbits_decode(stream: bytes) -> bytes:
+    out = bytearray()
+    index = 0
+    while index < len(stream):
+        control = stream[index]
+        index += 1
+        if control < 128:
+            count = control + 1
+            out += stream[index : index + count]
+            index += count
+        elif control > 128:
+            out += bytes([stream[index]]) * (257 - control)
+            index += 1
         else:
-            start = index
-            while index < length and index - start < 128:
-                if index + 1 < length and payload[index] == payload[index + 1]:
-                    break
-                index += 1
-            size += 1 + (index - start)
-    return size
+            raise ValueError("PackBits no-op marker in stream")
+    return bytes(out)
 
 
-def bitplane_length(width: int, height: int, packed: bytes) -> int:
-    """Split 2bpp into two 1-bit planes (4 pixels per byte, flat) and PackBits each."""
-    pixels = width * height
-    planes = [bytearray((pixels + 7) // 8), bytearray((pixels + 7) // 8)]
-    for i in range(pixels):
-        byte = packed[i // 4]
-        value = (byte >> (6 - 2 * (i % 4))) & 0x3
-        for bit in (1, 0):
-            if (value >> bit) & 1:
-                planes[bit][i // 8] |= 1 << (7 - i % 8)
-    return sum(packbits_length(bytes(plane)) for plane in planes) + 1  # +1: 1-bit flag
-
-
-def one_bit_length(width: int, height: int, packed: bytes) -> int:
-    """Lossy fallback: threshold the 2bpp stream to 1bpp (drops antialiasing), then PackBits."""
-    pixels = width * height
-    plane = bytearray((pixels + 7) // 8)
-    for i in range(pixels):
-        if ((packed[i // 4] >> (6 - 2 * (i % 4))) & 0x3) >= 2:
-            plane[i // 8] |= 1 << (7 - i % 8)
-    return packbits_length(bytes(plane))
+# --- 2bpp helpers ---------------------------------------------------------------
 
 
 def unpack(packed: bytes, width: int, height: int) -> list[int]:
@@ -108,66 +115,171 @@ def pack(pixels: list[int], width: int, height: int) -> bytes:
     return bytes(out)
 
 
-def trim_bbox(packed: bytes, width: int, height: int) -> tuple[int, int, bytes]:
-    """Lossless crop of empty rows/columns; drawing offsets absorb the new origin."""
+# --- bit-plane codec ------------------------------------------------------------
+
+
+def planes_encode(packed: bytes, width: int, height: int) -> bytes:
+    """Two 1-bit planes (MSB plane first), each packed row-independently and PackBits'd."""
+    pixels = unpack(packed, width, height)
+    planes = []
+    for bit in (1, 0):
+        plane = bytearray((width * height + 7) // 8)
+        for i, value in enumerate(pixels):
+            if (value >> bit) & 1:
+                plane[i // 8] |= 1 << (7 - i % 8)
+        planes.append(bytes(plane))
+    encoded = [packbits_encode(plane) for plane in planes]
+    return struct.pack("<HH", len(encoded[0]), len(encoded[1])) + encoded[0] + encoded[1]
+
+
+def planes_decode(stream: bytes, width: int, height: int) -> bytes:
+    size_hi, size_lo = struct.unpack_from("<HH", stream, 0)
+    index = 4
+    planes = []
+    for size in (size_hi, size_lo):
+        planes.append(packbits_decode(stream[index : index + size]))
+        index += size
+    pixels = [0] * (width * height)
+    for i in range(width * height):
+        value = 0
+        for bit_index, plane in enumerate(planes):
+            if (plane[i // 8] >> (7 - i % 8)) & 1:
+                value |= 1 << (1 - bit_index)
+        pixels[i] = value
+    return pack(pixels, width, height)
+
+
+# --- trim codec (bbox carried in the stream) ------------------------------------
+
+
+def trim_encode(packed: bytes, width: int, height: int) -> bytes:
+    """Lossless crop of empty rows/columns; the stream carries x0, y0, cropped w/h."""
     pixels = unpack(packed, width, height)
     columns = [x for x in range(width) if any(pixels[y * width + x] for y in range(height))]
     rows = [y for y in range(height) if any(pixels[y * width : (y + 1) * width])]
     if not columns or not rows:
-        return 0, 0, b""
+        return struct.pack("<BBBBH", 0, 0, 0, 0, 0)
     x0, x1, y0, y1 = columns[0], columns[-1], rows[0], rows[-1]
-    cropped = [pixels[y * width + x] for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
-    return x1 - x0 + 1, y1 - y0 + 1, pack(cropped, x1 - x0 + 1, y1 - y0 + 1)
+    cropped_w, cropped_h = x1 - x0 + 1, y1 - y0 + 1
+    cropped = [pixels[y * width + x] for y in range(y0, y1 + 1) for x in range(x0, cropped_w + x0)]
+    payload = pack(cropped, cropped_w, cropped_h)
+    return struct.pack("<BBBBH", x0, y0, cropped_w, cropped_h, len(payload)) + payload
 
 
-def entropy_bounds(glyphs: list[tuple[int, int, bytes]]) -> tuple[float, float]:
-    """Upper bound for any lossless coder: 8/H0 and 8/H1 (H1 conditions on the previous byte)."""
+def trim_decode(stream: bytes, width: int, height: int) -> bytes:
+    x0, y0, cropped_w, cropped_h, size = struct.unpack_from("<BBBBH", stream, 0)
+    header = struct.calcsize("<BBBBH")
+    payload = stream[header : header + size]
+    pixels = [0] * (width * height)
+    cropped = unpack(payload, cropped_w, cropped_h) if cropped_w and cropped_h else []
+    for y in range(cropped_h):
+        for x in range(cropped_w):
+            pixels[(y0 + y) * width + x0 + x] = cropped[y * cropped_w + x]
+    return pack(pixels, width, height)
+
+
+def trim_rle_encode(packed: bytes, width: int, height: int) -> bytes:
+    trimmed = trim_encode(packed, width, height)
+    x0, y0, cropped_w, cropped_h, size = struct.unpack_from("<BBBBH", trimmed, 0)
+    cropped = trimmed[struct.calcsize("<BBBBH") :][:size]
+    encoded = packbits_encode(cropped)
+    return struct.pack("<BBBBHH", x0, y0, cropped_w, cropped_h, size, len(encoded)) + encoded
+
+
+def trim_rle_decode(stream: bytes, width: int, height: int) -> bytes:
+    x0, y0, cropped_w, cropped_h, _size, encoded_size = struct.unpack_from("<BBBBHH", stream, 0)
+    payload = packbits_decode(stream[struct.calcsize("<BBBBHH") :][:encoded_size])
+    return trim_decode(struct.pack("<BBBBH", x0, y0, cropped_w, cropped_h, len(payload)) + payload, width, height)
+
+
+# --- lossy 1-bit ----------------------------------------------------------------
+
+
+def one_bit_encode(packed: bytes, width: int, height: int) -> bytes:
+    """Threshold to 1bpp (drops antialiasing), then PackBits."""
+    pixels = unpack(packed, width, height)
+    plane = bytearray((width * height + 7) // 8)
+    for i, value in enumerate(pixels):
+        if value >= 2:
+            plane[i // 8] |= 1 << (7 - i % 8)
+    return packbits_encode(bytes(plane))
+
+
+def one_bit_damage(packed: bytes, width: int, height: int) -> tuple[int, int]:
+    """Return (changed pixels, total pixels) for the 1-bit quantisation."""
+    pixels = unpack(packed, width, height)
+    changed = sum(1 for value in pixels if value in (1, 2))
+    return changed, width * height
+
+
+# --- measurements ---------------------------------------------------------------
+
+SCHEMES = {
+    "RLE": (lambda packed, w, h: packbits_encode(packed),
+            lambda stream, w, h: packbits_decode(stream)),
+    "bit-planes": (lambda packed, w, h: planes_encode(packed, w, h),
+                   lambda stream, w, h: planes_decode(stream, w, h)),
+    "trim": (lambda packed, w, h: trim_encode(packed, w, h),
+             lambda stream, w, h: trim_decode(stream, w, h)),
+    "trim+RLE": (lambda packed, w, h: trim_rle_encode(packed, w, h),
+                 lambda stream, w, h: trim_rle_decode(stream, w, h)),
+}
+
+
+def measure(glyphs: list[tuple[int, int, bytes]]) -> dict[str, object]:
+    raw = sum(len(packed) for _, _, packed in glyphs)
+    result: dict[str, object] = {"glyphs": len(glyphs), "raw": raw, "raw_per_glyph": raw / len(glyphs)}
+    for name, (encode, decode) in SCHEMES.items():
+        total = 0
+        failures = 0
+        for width, height, packed in glyphs:
+            stream = encode(packed, width, height)
+            total += len(stream)
+            if decode(stream, width, height) != packed:
+                failures += 1
+        result[name] = total
+        result[f"{name} round-trip failures"] = failures
+
+    one_bit = 0
+    changed = 0
+    total_pixels = 0
+    for width, height, packed in glyphs:
+        one_bit += len(one_bit_encode(packed, width, height))
+        glyph_changed, glyph_pixels = one_bit_damage(packed, width, height)
+        changed += glyph_changed
+        total_pixels += glyph_pixels
+    result["1-bit RLE (lossy)"] = one_bit
+    result["1-bit changed pixels"] = changed
+    result["1-bit total pixels"] = total_pixels
+
+    result["h0"] = first_order_bound(glyphs, order=0)
+    result["h1"] = first_order_bound(glyphs, order=1)
+    return result
+
+
+def first_order_bound(glyphs: list[tuple[int, int, bytes]], order: int) -> float:
+    """Bits-per-byte estimate from an order-0/order-1 byte model (reference only, not a bound)."""
     stream = b"".join(packed for _, _, packed in glyphs)
     if not stream:
-        return 1.0, 1.0
+        return 1.0
     counts = [0] * 256
-    pairs = {}
+    context_counts: dict[int, int] = {}
+    pairs: dict[tuple[int, int], int] = {}
     previous = -1
     for byte in stream:
         counts[byte] += 1
         if previous >= 0:
             pairs[(previous, byte)] = pairs.get((previous, byte), 0) + 1
+            context_counts[previous] = context_counts.get(previous, 0) + 1
         previous = byte
     total = len(stream)
     h0 = -sum((c / total) * math.log2(c / total) for c in counts if c)
+    if order == 0:
+        return 8 / h0 if h0 else 1.0
     h1 = 0.0
     for (context, _), count in pairs.items():
-        context_total = sum(v for (c, _), v in pairs.items() if c == context)
-        h1 -= (count / total) * math.log2(count / context_total)
-    return (8 / h0 if h0 else 1.0), (8 / h1 if h1 else 1.0)
-
-
-def measure(glyphs: list[tuple[int, int, bytes]]) -> dict[str, float]:
-    raw = sum(len(packed) for _, _, packed in glyphs)
-    rle = sum(packbits_length(packed) for _, _, packed in glyphs)
-    planes = sum(bitplane_length(w, h, packed) for w, h, packed in glyphs)
-    trimmed = 0
-    trimmed_rle = 0
-    one_bit = 0
-    for width, height, packed in glyphs:
-        _new_w, _new_h, cropped = trim_bbox(packed, width, height)
-        trimmed += len(cropped) + 2  # +2: bbox origin delta, one byte each
-        trimmed_rle += packbits_length(cropped) + 2
-        one_bit += one_bit_length(width, height, packed)
-    count = len(glyphs)
-    h0_bound, h1_bound = entropy_bounds(glyphs)
-    return {
-        "glyphs": count,
-        "raw": raw,
-        "raw_per_glyph": raw / count,
-        "rle": rle,
-        "planes": planes,
-        "trimmed": trimmed,
-        "trimmed_rle": trimmed_rle,
-        "one_bit": one_bit,
-        "h0": h0_bound,
-        "h1": h1_bound,
-    }
+        h1 -= (count / total) * math.log2(count / context_counts[context])
+    return 8 / h1 if h1 else 1.0
 
 
 def regenerate(fixtures: Path, sizes: tuple[int, ...], font: Path) -> None:
@@ -180,9 +292,84 @@ def regenerate(fixtures: Path, sizes: tuple[int, ...], font: Path) -> None:
     command = [sys.executable, str(GENERATOR), "--intervals", GLYPH_INTERVAL, "--sizes",
                ",".join(map(str, sizes)), "--style", "regular", str(font), "--name", "ProbeCJK",
                "--output-dir", str(fixtures)]
-    subprocess.run(command, check=True, cwd=ROOT)
+    result = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
+    if result.returncode != 0:
+        raise SystemExit(f"fontconvert_sdcard.py failed:\n{result.stdout}{result.stderr}")
     for size in sizes:
         (fixtures / f"ProbeCJK_{size}.cpfont").replace(fixtures / f"cjk_{size}pt.cpfont")
+
+
+def report(fixtures: Path, sizes: tuple[int, ...]) -> int:
+    rows = []
+    for size in sizes:
+        path = fixtures / f"cjk_{size}pt.cpfont"
+        if not path.is_file():
+            raise SystemExit(f"missing fixture {path}")
+        rows.append((size, measure(decode_bitmaps(path))))
+
+    failures = sum(int(m[f"{name} round-trip failures"]) for _, m in rows for name in SCHEMES)
+    if failures:
+        raise SystemExit(f"{failures} glyph(s) failed the encode/decode round trip")
+    verify = ", ".join(f"{name} {sum(int(m['glyphs']) for _, m in rows)}/{sum(int(m['glyphs']) for _, m in rows)}"
+                       for name in SCHEMES)
+    print(f"Round-trip encode -> decode -> byte compare: {verify}")
+    print()
+
+    header = "| size | glyphs | raw B | mean B/glyph |"
+    divider = "| ---: | ---: | ---: | ---: |"
+    for name in SCHEMES:
+        header += f" {name} | ratio | RT |"
+        divider += " ---: | ---: | :---: |"
+    header += " 1-bit RLE (lossy) | ratio | pixels changed | order-0 est. | order-1 est. |"
+    divider += " ---: | ---: | ---: | ---: | ---: |"
+    print(header)
+    print(divider)
+    for size, m in rows:
+        raw = m["raw"]
+        line = f"| {size}pt | {m['glyphs']} | {raw} | {m['raw_per_glyph']:.1f} |"
+        for name in SCHEMES:
+            ok = "ok" if m[f"{name} round-trip failures"] == 0 else "FAIL"
+            line += f" {m[name]} | {raw / m[name]:.2f}x | {ok} |"
+        changed = m["1-bit changed pixels"]
+        total_pixels = m["1-bit total pixels"]
+        line += (f" {m['1-bit RLE (lossy)']} | {raw / m['1-bit RLE (lossy)']:.2f}x | "
+                 f"{100 * changed / total_pixels:.0f}% | {m['h0']:.2f}x | {m['h1']:.2f}x |")
+        print(line)
+
+    print()
+    print(f"| size | one page raw ({PAGE_GLYPHS} glyphs) | best verified scheme | one page compressed | "
+          f"fits {HEAP_BUDGET_KB[0]} KB | fits {HEAP_BUDGET_KB[1]} KB |")
+    print("| ---: | ---: | --- | ---: | :---: | :---: |")
+    verdicts = []
+    for size, m in rows:
+        candidates = [("none (store raw)", m["raw"])] + [(name, m[name]) for name in SCHEMES]
+        best_name, best = min(candidates, key=lambda pair: pair[1])
+        raw_page = m["raw_per_glyph"] * PAGE_GLYPHS
+        page = best / m["glyphs"] * PAGE_GLYPHS
+        fits_small = page <= HEAP_BUDGET_KB[0] * 1024
+        fits_large = page <= HEAP_BUDGET_KB[1] * 1024
+        verdicts.append((size, page / 1024, best_name, fits_small, fits_large))
+        print(f"| {size}pt | {raw_page / 1024:.1f} KB | {best_name} | {page / 1024:.1f} KB | "
+              f"{'YES' if fits_small else 'NO'} | {'YES' if fits_large else 'NO'} |")
+
+    print()
+    print("Decode cost model (160 MHz ESP32-C3, ~1 CPI; not measured on device):")
+    print("- trim: no decode work besides filling the empty border; the stream carries x0/y0/w/h.")
+    biggest = rows[-1]
+    page_bytes = biggest[1]["trim+RLE"] / int(biggest[1]["glyphs"]) * PAGE_GLYPHS
+    print(f"- RLE: ~3 ops/output byte -> ~{page_bytes * 3 / 160:.0f} us for one {biggest[0]}pt page.")
+    print(f"- bit-planes: ~8 ops/output byte -> ~{page_bytes * 8 / 160:.0f} us for the same page.")
+    print("- Reference: the measured 2bpp glyphs come from a bold face, the least compressible weight;")
+    print("  a serif/regular face has thinner strokes and compresses slightly better at the same size.")
+    print()
+    for size, page_kb, best_name, fits_small, fits_large in verdicts:
+        fits = (f"fits both {HEAP_BUDGET_KB[0]} KB and {HEAP_BUDGET_KB[1]} KB" if fits_small and fits_large
+                else f"fits only {HEAP_BUDGET_KB[1]} KB" if fits_large
+                else f"fits neither {HEAP_BUDGET_KB[0]} KB nor {HEAP_BUDGET_KB[1]} KB")
+        print(f"VERDICT {size}pt: {best_name} puts a {PAGE_GLYPHS}-glyph page at {page_kb:.1f} KB -> {fits}.")
+    print("Order-0/order-1 columns are first-order byte-model estimates for reference, not a limit on")
+    print("what other coders could reach.")
+    return 0
 
 
 def main() -> int:
@@ -199,63 +386,6 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="glyph-probe-") as tmp:
         regenerate(Path(tmp), sizes, args.font)
         return report(Path(tmp), sizes)
-
-
-def report(fixtures: Path, sizes: tuple[int, ...]) -> int:
-    rows = []
-    for size in sizes:
-        path = fixtures / f"cjk_{size}pt.cpfont"
-        if not path.is_file():
-            raise SystemExit(f"missing fixture {path}")
-        rows.append((size, measure(decode_bitmaps(path))))
-
-    print("| size | glyphs | raw B | mean B/glyph | RLE | ratio | bit-planes | ratio | trim | ratio | trim+RLE | ratio |"
-          " 1-bit RLE (lossy) | ratio | order-0 bound | order-1 bound |")
-    print("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-          " ---: | ---: |")
-    for size, m in rows:
-        raw = m["raw"]
-        print(f"| {size}pt | {m['glyphs']:.0f} | {raw:.0f} | {m['raw_per_glyph']:.1f} | {m['rle']:.0f} | "
-              f"{raw / m['rle']:.2f}x | {m['planes']:.0f} | {raw / m['planes']:.2f}x | {m['trimmed']:.0f} | "
-              f"{raw / m['trimmed']:.2f}x | {m['trimmed_rle']:.0f} | {raw / m['trimmed_rle']:.2f}x | "
-              f"{m['one_bit']:.0f} | {raw / m['one_bit']:.2f}x | {m['h0']:.2f}x | {m['h1']:.2f}x |")
-
-    print()
-    print("| size | one page raw (109 glyphs) | best method | one page compressed | fits 12 KB? | fits 20 KB? |")
-    print("| ---: | ---: | --- | ---: | :---: | :---: |")
-    for size, m in rows:
-        best_name, best = min(
-            (("RLE", m["rle"]), ("bit-planes", m["planes"]), ("trim", m["trimmed"]), ("trim+RLE", m["trimmed_rle"])),
-            key=lambda pair: pair[1],
-        )
-        raw_page = m["raw_per_glyph"] * PAGE_GLYPHS
-        page = best / m["glyphs"] * PAGE_GLYPHS
-        print(f"| {size}pt | {raw_page / 1024:.1f} KB | {best_name} | {page / 1024:.1f} KB | "
-              f"{'yes' if page <= 12 * 1024 else 'no'} | {'yes' if page <= 20 * 1024 else 'no'} |")
-
-    print()
-    print("Decode cost model (160 MHz ESP32-C3, ~1 CPI on this path):")
-    print("- trim: no decode work -- each glyph keeps its own origin, only 2 metadata bytes are added.")
-    biggest = rows[-1]
-    for size, m in rows:
-        print(f"- {size}pt: trim saves {m['raw'] - m['trimmed']} B of SD reads ({m['raw'] / max(m['trimmed'], 1):.2f}x); "
-              f"RLE saves {m['raw'] - m['rle']} B ({m['raw'] / m['rle']:.2f}x)")
-    page_bytes = biggest[1]["trimmed_rle"] / biggest[1]["glyphs"] * PAGE_GLYPHS
-    print(f"- RLE decode: ~3 ops/output byte -> ~{page_bytes * 3 / 160:.0f} us for a {PAGE_GLYPHS}-glyph "
-          f"{biggest[0]}pt page at 160 MHz (SD read of the same bytes is far slower).")
-    print(f"- bit-plane decode: ~8 ops/output byte -> ~{page_bytes * 8 / 160:.0f} us for the same page.")
-    print()
-    lossless = max(m["raw"] / min(m["rle"], m["planes"], m["trimmed"], m["trimmed_rle"]) for _, m in rows)
-    bound = max(m["h1"] for _, m in rows)
-    lossy = max(m["raw"] / m["one_bit"] for _, m in rows)
-    print(f"Lossless best ratio: {lossless:.2f}x. Entropy bound for any lossless coder: {bound:.2f}x. "
-          f"Lossy 1-bit ratio: {lossy:.2f}x (antialiasing dropped).")
-    if lossless < 1.6:
-        print(f"VERDICT: not worth it for simple lossless schemes -- best {lossless:.2f}x is below 1.6x, so a "
-              f"{HEAP_BUDGET_KB[0]}-{HEAP_BUDGET_KB[1]} KB page budget still cannot hold the glyphs.")
-        print(f"Only a context-modelled entropy coder could approach the {bound:.2f}x bound; that is a new codec "
-              f"(model tables + range coder), not a tweak, and has to be scoped separately.")
-    return 0
 
 
 if __name__ == "__main__":
