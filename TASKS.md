@@ -254,3 +254,16 @@ ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
 ### T13 取消（前提消失）
 
 T13 原本要解决"页 arena 放不下 26–38 KB，预取整体失败"。真机复测（见上）显示：T9/T12/T15 合入后 prewarm 20/20 成功、`Failed to allocate mini bitmap` 归零、单页中位 525 ms。前提已不成立，**不再实现有限预取**，避免为不存在的问题加一条上游分叉路径。若将来换更密的字库或更大字号导致 arena 再装不下，再按 T13 原方案重启。
+
+## 多环境构建验证结果（2026-12-13 16:5x，base 191a1c13）
+
+| 环境 | 结果 | Flash | RAM |
+|---|---|---|---|
+| `gh_release` | SUCCESS | 89.5–92.5% 区间内 | 18.0% |
+| `gh_release_tc` | SUCCESS | 同上 | 18.0% |
+| `slim` | SUCCESS | 同上 | 18.0% |
+| `sticky` | SUCCESS | 同上 | 21.1% |
+
+- 四个环境 0 报错、0 条仓库代码警告；均未就地改写六张 `cjk_ui_font_*.h`。
+- `scripts/gen_builtin_cjk_font.py` 用 Pillow 13.0.0 复位成功，六张表哈希与基线**逐字节一致**；`check_cjk_ui_font_charset.py` 确认 1021×6。
+- `run_gate.py --fast` 5/5，50 套主机测试。
