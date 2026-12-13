@@ -60,15 +60,21 @@
 - 完成标准：`python3 test/run_gate.py --fast` 退出 0；文档改动只新增约束，不改既有不变量。
 - 依赖：T2、T3、T4、T5。
 
-## 状态
+## 状态（2026-12-13 15:2x）
 
-- [ ] T1
-- [ ] T2
-- [ ] T3
-- [ ] T4
-- [ ] T5
-- [ ] T6
-- [ ] T7
+- [x] T1 门禁 runner（merge af045d40；589ad81a 修两处 staged 漏检）
+- [x] T2 删 20px 死表 + dead-table 检查（merge ab335273；fedc8b8c 加 `--report`）
+- [x] T3 内置 CJK 按行读 flash（merge 183df7ba；1,204 → 191 次/字）
+- [x] T10 版本串 ≤31 字节（merge b9243537）
+- [x] T11 fork 契约文档（merge 31e433a9）
+- [x] T14 门禁构建串行化（merge dd16ed00）
+- [ ] T9 码点扫描（def6f85d 已修两处；剩 MAX_GROUPS 边界修复在途）
+- [ ] T12 advance 表分块（f21b8cf6 待审）
+- [ ] T15 布局层无逐词分配（53b01159 真实现通过，测试证据被打回重做）
+- [ ] T13 页 arena 有限预取（未开工）
+- [ ] T17 多环境构建验证（在途）
+- [x] T6 基准脚本（b023f9b5，待按 reviewer 意见改造）
+- [x] T7 由 T11 取代
 
 ## 登记（改动前就有，不修）
 
