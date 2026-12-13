@@ -204,3 +204,10 @@ ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
 | 6 秒间隔复跑 | 6 页里 <2 页完整，第 3 页 `abort()` / `Reset reason: 4` |
 
 结论：reading 时最大连续块只有 5 KB 量级，页渲染 4.7–6.3 秒全部走 overflow 逐字读；任何"降内存崩溃 / 提速度"的改动都必须对着这组数字验。
+
+### T12/T15 文件分工（避免两个分支互相踩）
+
+- **T12（dev-3）**：只改 `SdCardFont.cpp` 里 `buildAdvanceTableRange` 的**函数体**（16 KB 一次性申请 → 固定 1 KB 窗口），不碰公开 API 声明。
+- **T15（dev-2）**：允许给 `lib/EpdFont/SdCardFont.{h,cpp}` **新增**无拷贝重载（arena + 活跃词偏移 / `std::span<const std::string_view>`）与一个专用迭代器；**不得修改 `buildAdvanceTableRange` 函数体**，不得改既有两个入口；`ParsedText.cpp` 只改那一处调用。
+- 合并顺序：T12 先合，T15 再 `git merge master` 解冲突。
+- 禁止的两条错路：把 arena 当整段字符串（词间有 NUL、`replaceWord`/断词会让偏移失效）；逐词调用公开入口（反复申请 16 KB、破坏整段去重与空格/连字符/RTL 语义）。
