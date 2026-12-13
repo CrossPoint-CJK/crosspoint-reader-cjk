@@ -2,16 +2,15 @@
 
 #include <cstddef>
 
-// Host stub: tests run with a "healthy" heap so growth guards admit every request.
-#ifndef MALLOC_CAP_8BIT
-#define MALLOC_CAP_8BIT 0
-#endif
+// Host stand-in for the ESP-IDF heap capability queries used by the admission checks.
+#define MALLOC_CAP_8BIT 0x0004
 
 // Tests may shrink the simulated heap to reproduce on-device exhaustion.
 inline size_t& hostLargestFreeBlock() {
   static size_t value = 1u << 20;
   return value;
 }
+
 inline size_t& hostFreeHeap() {
   static size_t value = 1u << 20;
   return value;

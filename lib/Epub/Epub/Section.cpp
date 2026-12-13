@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <OomSafeNet.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -791,6 +792,7 @@ void Section::abandonBuild() {
 }
 
 std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
+  OomSafeNet::CriticalSection criticalSection;
   if (!build_ || page < 0 || page >= static_cast<int>(build_->lut.size()) || !file) {
     return nullptr;
   }
@@ -829,6 +831,9 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
 }
 
 std::unique_ptr<Page> Section::loadPage(const int page) {
+  // The page being deserialized must survive any heap reclaim triggered by the
+  // allocations it is making right now.
+  OomSafeNet::CriticalSection criticalSection;
   if (page < 0) {
     return nullptr;
   }
