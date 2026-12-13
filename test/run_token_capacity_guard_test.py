@@ -24,11 +24,12 @@ using TokenCapacityGuard::canAllocate;
 using TokenCapacityGuard::canGrow;
 
 int main() {
-  // Sizing: 4-byte offsets + 2-byte lengths + 1-byte styles + three bit-packed bools.
-  static_assert(bytesFor(0) == 0);
-  static_assert(bytesFor(8) == 56 + 3);
-  static_assert(bytesFor(16) == 112 + 6);
-  static_assert(bytesFor(256) == 256 * 7 + 96);
+  // Sizing: 7 payload bytes per slot, plus three word-granular bool vectors (4 B per
+  // 32 slots each) and per-allocation overhead for the six separate reserves.
+  static_assert(bytesFor(0) == 96);
+  static_assert(bytesFor(8) == 8 * 7 + 3 * 4 + 96);
+  static_assert(bytesFor(16) == 16 * 7 + 3 * 4 + 96);
+  static_assert(bytesFor(256) == 256 * 7 + 3 * 32 + 96);
   // Capacity growth is monotonic, so a larger request never looks cheaper.
   static_assert(bytesFor(1024) > bytesFor(512));
 
@@ -82,6 +83,10 @@ for needle in (
     "bool ParsedText::heapAllowsGrowth(const size_t bytes)",
     "size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity)",
     "if (!ensureTokenCapacity(breakCount + 1)) return;",
+    # pushWord must grow the token vectors through the same gate, or the single-token
+    # path bypasses admission entirely.
+    "if (wordOffsets.size() + 1 > wordOffsets.capacity()) {",
+    "if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)))",
     "if (!ensureTokenCapacity(word.length())) return;",
 ):
     if needle not in PARSED:

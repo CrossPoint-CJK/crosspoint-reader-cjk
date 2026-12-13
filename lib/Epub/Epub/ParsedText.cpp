@@ -280,7 +280,28 @@ bool ParsedText::heapAllowsGrowth(const size_t bytes) {
 
 void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Style style, const bool continues,
                           const bool noSpaceBefore, const bool isFocusSuffix) {
-  // The arena reallocates when it runs out of room; admit that before touching it.
+  // Every growth happens here, including the single-token path that never calls
+  // ensureTokenCapacity(), so both the arena and the token vectors are admitted first.
+  if (wordOffsets.size() + 1 > wordOffsets.capacity()) {
+    size_t newCapacity = wordOffsets.capacity() < 16 ? 16 : wordOffsets.capacity() * 2;
+    if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) {
+      if (!tokenCapacityExhausted_) {
+        tokenCapacityExhausted_ = true;
+        LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
+                static_cast<unsigned>(TokenCapacityGuard::bytesFor(newCapacity)),
+                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+      }
+      ++tokenCapacityDrops_;
+      return;
+    }
+    wordOffsets.reserve(newCapacity);
+    wordLengths.reserve(newCapacity);
+    wordStyles.reserve(newCapacity);
+    wordContinues.reserve(newCapacity);
+    wordNoSpaceBefore.reserve(newCapacity);
+    wordIsFocusSuffix.reserve(newCapacity);
+  }
   const size_t bytesToAdd = word.size() + 1;
   if (wordArena.size() + bytesToAdd > wordArena.capacity()) {
     const size_t growth = (wordArena.capacity() > 0 ? wordArena.capacity() : bytesToAdd) * 2;
