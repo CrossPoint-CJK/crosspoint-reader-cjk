@@ -196,6 +196,8 @@ Line counts are additions/deletions at the indicated revisions. Keep the behavio
 | T15 `13c833bb` | `lib/Epub/Epub/ParsedText.cpp` | +2/−6 | Keep the SD advance prewarm reading the paragraph's own word arena. Never rebuild a `std::string` vector per word; heap fell to 924 bytes in device testing and a failed allocation here aborted the firmware. | The arena and its offsets belong to the layout object; the renderer only needs the views. |
 | T15 `13c833bb` | `lib/GfxRenderer/GfxRenderer.{h,cpp}` | +4/−0, +20/−31 | Keep the arena-based `ensureSdCardFontReady` overload next to the existing two; do not change their behaviour. | The renderer owns the font registration that the overload resolves. |
 
+| T20 `6267d4d1` | `src/activities/reader/{EpubReaderActivity.cpp,ReaderBuildWaitPolicy.h}` | +79/−24, +21/−0 | Keep page turns served while a section builds: one bounded `buildSomeMore` per tick, paint before build, and the real pending-page/anchor resolution in the executor's `serve` callback. | The ordering and the watermak/pending state live in the reader activity; `ReaderBuildTick.h` alone cannot decide what to paint or which page to resume. |
+
 ## Advance-table entry buffer is a fallback switch (do not "fix" it in passing)
 
 `SdCardFont::buildAdvanceTableRange` used to begin with one `new (std::nothrow) uint32_t[4098]` (16,392 B). On the C3 that allocation almost always fails on CJK pages, and the function then returns `-1` immediately. That early return is load-bearing:
@@ -205,6 +207,19 @@ Line counts are additions/deletions at the indicated revisions. Keep the behavio
 - Measured consequence of keeping it: one handled `[ERR] buildAdvanceTable: failed to allocate` per page, single-page median 503 ms, `MaxAlloc` floor 15,860 B, no aborts.
 
 Replacing that buffer with fixed windows removes the switch and lets the expensive path run for the first time; measured on the same book it drove `MaxAlloc` down to 1,204 B and prewarm to 0/20. That change (T12/T12b) was withdrawn rather than merged. If it is ever retried, it must come with device evidence that the advance table really fits: prewarm available on every page and `MaxAlloc` at or above the fallback-era floor.
+
+## Overflow pages are seek-bound; do not expect instrumentation or budgets to fix them
+
+The SD-font overflow path renders a page in roughly 4.3-4.4 s while the same page takes ~0.5 s when prewarm succeeds. Measured with `SDCF_OVERFLOW_INSTRUMENTATION` (see `SdCardFont.h`): 80% of the SD time is seek (~9.7 ms per seek vs ~2.2 ms per read), each page reads 1.6-2.4 times more glyphs than it has distinct glyphs, and the overflow ring holds 0-6 glyphs at that heap level.
+
+Four candidate fixes were tried and measured against controls; none of them helps:
+
+- filling the ring from a sorted codepoint list never executed (the scan was already reset before the prefetch entry point read it);
+- a 2,304 B budget floor is a no-op at every heap level once it is made safe for the 8 KiB reservation;
+- removing the per-glyph trace line moved the median by less than 2%;
+- serial logging in general costs less than 2% at 2,235 lines per page.
+
+Reaching sub-second overflow pages requires a two-pass draw (paint cached glyphs first, then stream the rest in glyph-index order), which is a renderer-level change and was deliberately not attempted here. Any retry must measure against a control group first.
 
 After regenerating fonts, run `python3 scripts/check_dead_cjk_font_tables.py --report`. The only array in the 20 px header should be `CJK_UI_CODEPOINTS`. The report counts table bytes, not firmware image savings.
 
