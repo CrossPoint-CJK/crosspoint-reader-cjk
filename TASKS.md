@@ -421,3 +421,11 @@ total 中位 4.3 s   MinFree 1344 B   MaxAlloc 3828 B   abort 1 次
 | 5 | `Section::loadPage → PageLine::deserialize → makeUnique<uint8_t[]>` | `MaxAlloc 628` | **T31 待做** |
 
 结论：逐个 `nothrow` 化是打地鼠。系统性问题：**项目禁用异常，而标准容器/`make_unique` 的分配失败会抛 → `std::terminate` → abort**。真正的解法是全局 `operator new` 拦截 + 预留安全区 + 在安全点释放可重建缓存（T31），否则永远有第六、第七处。
+
+## T28 仍待收口的三个阻断（2026-12-14，reviewer 实测）
+
+1. `ParsedText.cpp:305-312`：arena 准入用旧 `capacity × 2`，未覆盖 `size + 新增字节 + NUL`。实测 capacity=2 写入 200 B、Largest=64 时守卫按 4 B 放行，实际 `insert` 要 202 B → `bad_alloc`。`pushToken` 走 `pushWord`，同漏判。
+2. `ParsedText.cpp:985-1024`：`hyphenateWordAtIndex` 直接 `replaceWord` 并向 arena/六向量插入，**不走准入**；宽词 fallback 在普通断词排版下也会触发。
+3. `ParsedText.cpp:159-177`：64 个断点上限在**健康堆也吞断点**（200 B 缓冲可装 66 个三字节汉字 / 65 个断点）。应按 `MAX_WORD_SIZE` 定容（例 256 项 = 512 B 栈），超限才退化。
+
+结论：T28 的准入覆盖面还不够，需与 T31（全局 OOM 安全网）一起收口后再上机验。
