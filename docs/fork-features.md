@@ -79,6 +79,9 @@ Related history: `76c0a1bc`, `d720891b`, `d92649d5`, `489e028a`, `2b79de3d`.
 - Input mapping follows the orientation actually rendered, not a stale reader setting.
 - Button hints, safe areas, battery/status placement, selection updates, and touch/logical coordinates remain correct when inverted.
 - Do not “simplify” the two settings into one enum or make Home inherit landscape reader orientation.
+- The mapping layer — physical button to configured role to hint slot — is covered by `test/run_front_button_orientation_mapping_test.py` and `test/run_orientation_hint_consistency_test.py`; both call the production policy functions rather than a copy, and together they pin the single mirroring, the follow-disabled hint-only mirror, and the Landscape Counter-Clockwise semantic swap.
+- The hint strip's pixel geometry lives in each theme (for example `BaseTheme` draws the landscape strip from the opposite edge with a fixed offset) and is intentionally not unit-tested: it is a coordinate transform, not a slot permutation, so the consistency test only models its ordering convention. Verify it by looking at all four orientations on the device.
+- Bringing that pixel layout under automated test would first require sinking the orientation policy into `lib/` and assessing the resulting coupling with `GfxRenderer`; changing theme pixel coordinates to make a test easier is not acceptable.
 
 Related history: `106af11f`, `47b838ff`, `78154ba9`, `39889436`.
 
