@@ -44,6 +44,7 @@ run_reader_build_wait_policy_test.py
 run_reader_indexing_popup_wait_test.py
 run_reader_line_spacing_test.py
 run_sd_font_coverage_index_test.py
+run_sd_font_frame_hash_test.py
 run_sd_font_local_metrics_stream_test.py
 run_sd_font_overflow_metric_reuse_test.py
 run_sd_font_overflow_wrapped_lookup_test.py

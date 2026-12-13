@@ -1,0 +1,24 @@
+{
+  "width": 480,
+  "height": 800,
+  "pages": [
+    {
+      "name": "dense",
+      "slots": 504,
+      "ink_pixels": 112329,
+      "sha256": "50d0f7ded3da8158a4e040245897a0887ec45aaea0ba867627e596c0772e81ee"
+    },
+    {
+      "name": "blank-mixed",
+      "slots": 504,
+      "ink_pixels": 74991,
+      "sha256": "f0155a1a13e93cf4c70e3df4de83ce85c2d4b99eb013e94c7fb3b608bab6426c"
+    },
+    {
+      "name": "missing",
+      "slots": 504,
+      "ink_pixels": 112135,
+      "sha256": "e6652c348db769f14f367788e411cfd4b38ae34478e068f42926828d3428c3e4"
+    }
+  ]
+}
