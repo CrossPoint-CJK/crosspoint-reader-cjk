@@ -6,7 +6,7 @@
 
 | 指标 | 现状（静态统计，可复现命令见右列） | 目标 | 测量方式 |
 |---|---|---|---|
-| 内置 CJK 字形表字节 | 798,750 B = 60,600（20px 位图）+ 1,010（20px 宽度）+ 735,120（8/10/12 共 6 张） | 去掉无人引用的 61,610 B | `python3 scripts/check_dead_cjk_font_tables.py --report`（T2 建，逐表打印三类数组字节数） |
+| 内置 CJK 字形表字节 | 798,750 B = 60,600（20px 位图）+ 1,010（20px 宽度）+ 735,120（8/10/12 共 6 张） | 删掉无人引用的 61,610 B（**实测镜像不变**，见下） | `python3 scripts/check_dead_cjk_font_tables.py --report`（T2 建） |
 | 12pt 内置 CJK 单字 flash 读 | ≈1,196 次 = 逐像素 `pgm_read_byte` 1,156 + 全零预扫描 ≤170 + 表查找 ≈20，样本 U+4E2D | ≤200 次 | 主机计数测试，桩 `pgm_read_byte` 计数（T3 建） |
 | 内置 CJK 单字二分查找 | 4 次（hasGlyph、width、glyph、width） | ≤1 次/字/次 drawText | 主机计数测试（T4 建） |
 | `truncatedText` 每次调用堆分配 | 2 + log2(n) 次，尺寸离散 | ≤2 次且与长度无关 | 主机 `operator new` 计数（T5 建） |
@@ -99,3 +99,17 @@
 - 目标：中文书页翻页时 `SD font prewarm unavailable` 消失；`[MEM] MaxAlloc` 在翻页瞬间不低于基线；单页 `Page render` 总耗时下降。
 - 完成标准：真机同一本书同一页序复测，`prewarm unavailable` 0 次（基线 10/10 次）、`MaxAlloc` 最低值 ≥ 基线 11,252、翻页 `total` 中位数下降；主机测试证明扫描阶段分配次数为 0（预分配后）。
 - 依赖：T6（脚本）、T4（同一提交线合并后）。改动文件：`lib/GfxRenderer/FontCacheManager.*`、`lib/EpdFont/SdCardFont.*`、`test/`。
+
+## 度量修正（T2 实测，2026-12-13）
+
+dev-2 把改动前后各构建一次对比：**固件 Flash 字节完全相同（6,202,919 B）**。`-fdata-sections` + `-Wl,--gc-sections` 早就丢掉了 20px 的位图与宽度表，所以：
+
+- 61,610 B 是源码/静态表口径，不是可省的镜像字节。T2 的真实价值 = 删掉死表 + 新增 `scripts/check_dead_cjk_font_tables.py` 防回潮。
+- 真正紧的是分区：`firmware.bin` 6,202,933 B / app 分区 6,815,744 B = **91.0%**，只剩约 600 KB。内置 CJK 表 798,750 B 全量链进镜像（8/10/12 × regular/bold 六张都被 `getBuiltinCjkFont(fontId, style)` 运行期引用，gc-sections 丢不掉；20px 只留 2,020 B 码位表）。
+- 结论：要让 flash 真正下降，只能改产品口径（少链一个字号、按环境裁字形集、把某字号搬到 SD），不属于本轮任务；本轮只保证不再回潮并把 91% 这个水位记下来。
+
+## T10 版本串长度不得撞 char[32]
+
+- `scripts/git_branch.py` 把分支名拼进 `CROSSPOINT_VERSION`，`esp_app_desc_t.version` 是 `char[32]`；分支名 `chore/T2-drop-20px-bitmaps`（37 字符）直接编译失败。凡是长分支名的工作树都构建不了，必须先修。
+- 完成标准：`test/run_git_branch_version_len_test.py` 通过（短名不变、长名截到 ≤31、非 ASCII 不产生坏字节）；在临时 40 字符分支上 `pio run -e default` 通过。
+- 依赖：无。改动文件：`scripts/git_branch.py`、`test/`、`test/gate_tests.txt`。
