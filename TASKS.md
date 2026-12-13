@@ -211,3 +211,9 @@ ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
 - **T15（dev-2）**：允许给 `lib/EpdFont/SdCardFont.{h,cpp}` **新增**无拷贝重载（arena + 活跃词偏移 / `std::span<const std::string_view>`）与一个专用迭代器；**不得修改 `buildAdvanceTableRange` 函数体**，不得改既有两个入口；`ParsedText.cpp` 只改那一处调用。
 - 合并顺序：T12 先合，T15 再 `git merge master` 解冲突。
 - 禁止的两条错路：把 arena 当整段字符串（词间有 NUL、`replaceWord`/断词会让偏移失效）；逐词调用公开入口（反复申请 16 KB、破坏整段去重与空格/连字符/RTL 语义）。
+
+### T17 多环境构建验证 + 生成物复位
+
+- 风险：不同环境的 `custom_i18n_languages` 会让 `scripts/gen_builtin_cjk_font.py` **就地重写**受版本控制的 `cjk_ui_font_*.h`；本轮改了字表与渲染路径，但目前只验过 `default`/`device_test`。
+- 做法：依次构建 `gh_release`、`gh_release_tc`、`slim`、`sticky`，逐项记录成功/失败、耗时、Flash/RAM；每个环境后检查 `git status --short lib/GfxRenderer/`；全部跑完后 `python3 scripts/gen_builtin_cjk_font.py` 复位，再跑 `check_cjk_ui_font_charset.py` 确认 1021×6 与工作区干净。
+- 完成标准：四个环境逐项表 + 复位前后 charset 输出 + `run_gate.py --fast` 通过；失败则原文回报 BLOCKED，不改产品代码。
