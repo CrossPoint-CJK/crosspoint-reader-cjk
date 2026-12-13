@@ -1777,6 +1777,28 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   const auto& s = self->styles_[styleIdx];
   if (!s.fullIntervals && !s.bmpIntervals && !s.intervalsAreBmpCoverage) return nullptr;
 
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  auto& trace = self->trace_;
+  ++trace.misses;
+  if (!trace.uniqueOverflow) {
+    bool known = false;
+    for (uint32_t i = 0; i < trace.unique; i++) {
+      if (trace.uniqueCps[i] == codepoint) {
+        known = true;
+        break;
+      }
+    }
+    if (known) {
+      // already counted
+    } else if (trace.unique < TRACE_UNIQUE_LIMIT) {
+      trace.uniqueCps[trace.unique++] = codepoint;
+    } else {
+      trace.uniqueOverflow = 1;
+    }
+  }
+  const uint32_t glyphStartUs = micros();
+#endif
+
   // Check overflow cache first (matching both codepoint and style). On a hit,
   // swap the entry with the newest slot so FIFO eviction keeps it resident.
   // Without this, scrolling a page whose working set approaches or exceeds
@@ -1790,6 +1812,9 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
         self->overflow_[i] = self->overflow_[newest];
         self->overflow_[newest] = tmp;
       }
+#if SDCF_OVERFLOW_INSTRUMENTATION
+      ++trace.cached;
+#endif
       return &self->overflow_[newest].glyph;
     }
   }
@@ -1813,15 +1838,35 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
     LOG_ERR("SDCF", "Overflow: failed to open .cpfont");
     return nullptr;
   }
+  const auto timedSeek = [&](uint32_t offset) {
+#if SDCF_OVERFLOW_INSTRUMENTATION
+    const uint32_t started = micros();
+    const bool ok = file->seekSet(offset);
+    trace.seekUs += micros() - started;
+    return ok;
+#else
+    return file->seekSet(offset);
+#endif
+  };
+  const auto timedRead = [&](uint8_t* dst, size_t len) {
+#if SDCF_OVERFLOW_INSTRUMENTATION
+    const uint32_t started = micros();
+    const int read = file->read(dst, len);
+    trace.readUs += micros() - started;
+    return read;
+#else
+    return file->read(dst, len);
+#endif
+  };
 
   EpdGlyph tempGlyph = {};
   if (!self->findCachedGlyphMetrics(codepoint, styleIdx, &tempGlyph)) {
     const uint32_t glyphFileOff = s.glyphsFileOffset + static_cast<uint32_t>(globalIdx) * sizeof(EpdGlyph);
-    if (!file->seekSet(glyphFileOff)) {
+    if (!timedSeek(glyphFileOff)) {
       LOG_ERR("SDCF", "Overflow: failed to seek to glyph for U+%04X style %u", codepoint, styleIdx);
       return nullptr;
     }
-    if (file->read(reinterpret_cast<uint8_t*>(&tempGlyph), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
+    if (timedRead(reinterpret_cast<uint8_t*>(&tempGlyph), sizeof(EpdGlyph)) != static_cast<int>(sizeof(EpdGlyph))) {
       LOG_ERR("SDCF", "Overflow: failed to read glyph metadata for U+%04X style %u", codepoint, styleIdx);
       return nullptr;
     }
@@ -1834,12 +1879,18 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
       LOG_ERR("SDCF", "Overflow: failed to allocate %u bytes for U+%04X bitmap", tempGlyph.dataLength, codepoint);
       return nullptr;
     }
-    if (!file->seekSet(s.bitmapFileOffset + tempGlyph.dataOffset)) {
+    const uint32_t bitmapOffset = s.bitmapFileOffset + tempGlyph.dataOffset;
+#if SDCF_OVERFLOW_INSTRUMENTATION
+    if (trace.hasLastOffset && bitmapOffset < trace.lastOffset) trace.monotonic = false;
+    trace.lastOffset = bitmapOffset;
+    trace.hasLastOffset = true;
+#endif
+    if (!timedSeek(bitmapOffset)) {
       LOG_ERR("SDCF", "Overflow: failed to seek to bitmap for U+%04X", codepoint);
       delete[] tempBitmap;
       return nullptr;
     }
-    if (file->read(tempBitmap, tempGlyph.dataLength) != static_cast<int>(tempGlyph.dataLength)) {
+    if (timedRead(tempBitmap, tempGlyph.dataLength) != static_cast<int>(tempGlyph.dataLength)) {
       LOG_ERR("SDCF", "Overflow: failed to read bitmap for U+%04X", codepoint);
       delete[] tempBitmap;
       return nullptr;
@@ -1876,10 +1927,53 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   self->overflow_[slot].codepoint = codepoint;
   self->overflow_[slot].styleIdx = styleIdx;
 
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  const uint32_t glyphUs = micros() - glyphStartUs;
+  ++trace.reads;
+  if (glyphUs > trace.glyphUsMax) trace.glyphUsMax = glyphUs;
+  const uint32_t ms = glyphUs / 1000;
+  trace.sampleMs[trace.sampleNext] = static_cast<uint16_t>(ms > TRACE_MS_CLAMP ? TRACE_MS_CLAMP : ms);
+  trace.sampleNext = static_cast<uint8_t>((trace.sampleNext + 1) % TRACE_SAMPLE_LIMIT);
+  if (trace.samples < TRACE_SAMPLE_LIMIT) ++trace.samples;
+#endif
+
+#if SDCF_OVERFLOW_TRACE
   LOG_DBG("SDCF", "Overflow: loaded U+%04X style %u on demand (slot %u/%u)", codepoint, styleIdx, slot,
           OVERFLOW_CAPACITY);
-
+#endif
   return &self->overflow_[slot].glyph;
+}
+
+void SdCardFont::beginOverflowPage() {
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  trace_ = OverflowTrace{};
+#endif
+}
+
+void SdCardFont::logOverflowStats(int fontId) {
+#if SDCF_OVERFLOW_INSTRUMENTATION
+  if (trace_.misses == 0 && trace_.reads == 0) {
+    trace_ = OverflowTrace{};
+    return;
+  }
+  // The ring keeps the most recent samples; the median covers exactly those.
+  uint16_t sorted[TRACE_SAMPLE_LIMIT];
+  const uint32_t samples = trace_.samples;
+  for (uint32_t i = 0; i < samples; i++) sorted[i] = trace_.sampleMs[i];
+  std::sort(sorted, sorted + samples);
+  const uint32_t medianMs = samples > 0 ? sorted[samples / 2] : 0;
+
+  LOG_INF("SDCF",
+          "overflow page font=%d: misses=%u reads=%u cached=%u seek_ms=%u read_ms=%u max_ms=%u median_ms=%u "
+          "samples=%u uniq=%u%s monotonic=%d slots=%u bytes=%u",
+          fontId, trace_.misses, trace_.reads, trace_.cached, trace_.seekUs / 1000, trace_.readUs / 1000,
+          trace_.glyphUsMax / 1000, medianMs, samples, trace_.unique, trace_.uniqueOverflow ? "+" : "",
+          trace_.monotonic ? 1 : 0, overflowCount_, overflowBitmapBytes_);
+
+  trace_ = OverflowTrace{};
+#else
+  (void)fontId;
+#endif
 }
 
 bool SdCardFont::isOverflowGlyph(const EpdGlyph* glyph) const {

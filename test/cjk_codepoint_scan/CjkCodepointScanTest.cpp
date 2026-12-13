@@ -52,6 +52,8 @@ SdCardFont::~SdCardFont() = default;
 void SdCardFont::clearCache() {}
 void SdCardFont::resetStats() {}
 void SdCardFont::logStats(const char*) {}
+void SdCardFont::logOverflowStats(int) {}
+void SdCardFont::beginOverflowPage() {}
 int SdCardFont::prewarm(const char* text, uint8_t mask, bool metadataOnly, CancellationCallback cancelled,
                         const void* context) {
   assert(!metadataOnly);
