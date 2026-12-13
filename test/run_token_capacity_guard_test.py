@@ -20,6 +20,7 @@ SOURCE = r'''
 #include <TokenCapacityGuard.h>
 
 using TokenCapacityGuard::bytesFor;
+using TokenCapacityGuard::canAllocate;
 using TokenCapacityGuard::canGrow;
 
 int main() {
@@ -42,6 +43,16 @@ int main() {
   assert(!canGrow(2048, 3828));
   // A healthy heap still admits the same growth, so layout is unchanged there.
   assert(canGrow(256, 64 * 1024));
+
+  // The two on-device abort sites: MaxAlloc 692 B and 468 B. A 16-slot grow (118 B)
+  // still fits, but any larger token-vector grow or arena/string request does not.
+  assert(canGrow(16, 692));
+  assert(!canGrow(128, 692));
+  assert(canGrow(16, 468));
+  assert(!canGrow(128, 468));
+  assert(canAllocate(96, 692));
+  assert(!canAllocate(496, 468));
+  assert(canAllocate(64, 468));
 
   // Zero and tiny blocks never admit growth (a fresh paragraph asks for >= 16 slots).
   assert(!canGrow(16, 0));
@@ -68,7 +79,9 @@ for needle in (
     "TokenCapacityGuard::bytesFor(newCapacity)",
     "TokenCapacityGuard::canGrow(newCapacity, maxBlock)",
     "tokenCapacityExhausted_ = true",
-    "if (!ensureTokenCapacity(breakOffsets.size() + 1)) return;",
+    "bool ParsedText::heapAllowsGrowth(const size_t bytes)",
+    "size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity)",
+    "if (!ensureTokenCapacity(breakCount + 1)) return;",
     "if (!ensureTokenCapacity(word.length())) return;",
 ):
     if needle not in PARSED:
