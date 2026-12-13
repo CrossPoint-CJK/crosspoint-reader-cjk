@@ -32,6 +32,7 @@ run_front_button_orientation_mapping_test.py
 run_gfx_draw_text_glyph_reuse_test.py
 run_gfx_sd_truncation_single_pass_test.py
 run_gfx_truncated_text_binary_search_test.py
+run_git_branch_version_len_test.py
 run_home_existing_cover_reuse_test.py
 run_i18n_translation_test.py
 run_keyboard_navigation_response_test.py

@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 
+MAX_VERSION_BYTES = 31  # esp_app_desc_t.version[32] reserves one byte for NUL.
+
+
 def warn(msg):
     print(f'WARNING [git_branch.py]: {msg}', file=sys.stderr)
 
@@ -20,7 +23,7 @@ def get_git_branch(project_dir):
     try:
         branch = subprocess.check_output(
             ['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
-            text=True, stderr=subprocess.PIPE, cwd=project_dir
+            encoding='utf-8', stderr=subprocess.PIPE, cwd=project_dir
         ).strip()
         # Detached HEAD — show the short SHA instead
         if branch == 'HEAD':
@@ -64,6 +67,10 @@ def inject_version(env):
     base_version = get_base_version(project_dir)
     branch = get_git_branch(project_dir)
     version_string = f'{base_version}-dev+{branch}'
+    encoded = version_string.encode('utf-8')
+    if len(encoded) > MAX_VERSION_BYTES:
+        version_string = encoded[:MAX_VERSION_BYTES].decode('utf-8', errors='ignore')
+        print(f'INFO [git_branch.py]: version truncated to {version_string}')
 
     env.Append(CPPDEFINES=[('CROSSPOINT_VERSION', f'\\"{version_string}\\"')])
     print(f'CrossPoint build version: {version_string}')
