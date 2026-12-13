@@ -56,12 +56,13 @@ struct CjkScanTextGroups {
 
   Group groups[MAX_GROUPS];
   uint8_t count = 0;
-  // Fonts that found no slot: every one is counted, only the first few IDs are shown.
+  // Fonts that found no slot: distinct IDs are tracked up to MAX_TRACKED, and past
+  // that the count becomes a lower bound (never an overcount).
   static constexpr uint8_t MAX_TRACKED = 16;
   static constexpr uint8_t MAX_DISPLAYED = 8;
   int skippedFonts[MAX_TRACKED] = {};
   uint8_t skippedTracked = 0;
-  uint32_t skippedTotal = 0;
+  bool skippedOverflow = false;
 
   void reset() {
     for (auto& g : groups) {
@@ -72,16 +73,21 @@ struct CjkScanTextGroups {
     count = 0;
     for (auto& id : skippedFonts) id = -1;
     skippedTracked = 0;
-    skippedTotal = 0;
+    skippedOverflow = false;
   }
 
-  // Counts every font that found no slot; repeats of a tracked font are ignored.
+  // Tracks a font that found no slot. Repeats of a tracked font are ignored, and
+  // past MAX_TRACKED no further counting happens at all: repeating an untracked
+  // font must not inflate the total.
   void noteSkipped(int fontId) {
     for (uint8_t i = 0; i < skippedTracked; i++) {
       if (skippedFonts[i] == fontId) return;
     }
-    ++skippedTotal;
-    if (skippedTracked < MAX_TRACKED) skippedFonts[skippedTracked++] = fontId;
+    if (skippedTracked < MAX_TRACKED) {
+      skippedFonts[skippedTracked++] = fontId;
+      return;
+    }
+    skippedOverflow = true;
   }
 
   // Drop the heap text too: a scanned page can hold several KB the C3 cannot spare.
