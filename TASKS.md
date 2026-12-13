@@ -230,3 +230,23 @@ ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
 - 做法：一次扫描内累计被跳过的字体（数量或 ID 列表），在 `endScanAndPrewarm` 结束前打一次汇总日志；不要每字一行，也不要每个字体一行。
 - 完成标准：同一 scope 内溢出的 E、F、G 都在那一条日志里被计入（新增用例断言日志内容包含被跳过数量）；`run_gate.py` 全量通过。
 - 依赖：T9（已合并）。改动文件：`lib/GfxRenderer/FontCacheManager.cpp`、`test/cjk_codepoint_scan/*`。
+
+## 真机复测（2026-12-13 16:0x，master = T9 + T15 + T3 + T2 + T1 + T14，device_test 固件）
+
+同一本《余华作品全集(套装共13册)》，20 次翻页（6.5 s 间隔，自适应处理章节选择页）：
+
+| 指标 | 基线（改前） | 复测（改后） |
+|---|---|---|
+| `total` 中位数 | 4,739.5 ms | **525 ms** |
+| `total` 最大值 | 6,286 ms | 2,291 ms |
+| `bw_render` 中位数 | 4,103 ms | **130 ms** |
+| `prewarm` | 6/6 页失败 | **0/20 失败**（中位 345 ms） |
+| `abort()` / `Reset reason: 4` | 第 3 页 abort | **0** |
+| `buildAdvanceTable: failed to allocate` | 每页多次 | **0** |
+| `Failed to allocate mini bitmap` | 每页 | **0** |
+| `Min Free` 最低 | 1,608 B | 10,272 B |
+| `MaxAlloc` 最低 | 5,108 B | 4,596 B（但三类分配失败均为 0） |
+
+机制：T12 拿掉 16,392 B 的推进表申请、T9 拿掉扫描字符串与码点堆副本、T15 拿掉每词 `std::string` 后，页字形 arena 能装下 → prewarm 从"必然失败"变成"每页成功"，渲染不再走逐字 SD 读的 overflow 路径。**这是 9 倍中位耗时差的来源，不是调试偏差。**
+
+口径限制（诚实标注）：改前基线是同一本书的不同起始位置（书内 NVS 记忆位置不同），未做同页逐页对照；但"prewarm 可用率 0/6 → 20/20""每页分配失败 → 0""abort → 0"是定性差异，不受页序影响。
