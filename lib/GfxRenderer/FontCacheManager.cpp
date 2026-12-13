@@ -119,7 +119,7 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
         manager_->prewarmCache(group.fontId, group.text.c_str(), group.styleMask, isCancelled, cancellationContext);
     completed = ok && completed;
   }
-  if (const auto& groups = manager_->scanGroups_; groups.skippedTotal > 0) {
+  if (const auto& groups = manager_->scanGroups_; groups.skippedTracked > 0) {
     char ids[64];
     int used = 0;
     uint8_t shown = 0;
@@ -128,8 +128,13 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
       if (written <= 0) break;
       used += written;
     }
-    LOG_ERR("FCM", "SD scan skipped %u font(s) without a scan slot:%s%s", groups.skippedTotal, ids,
-            groups.skippedTotal > shown ? " (+more)" : "");
+    // Past MAX_TRACKED the distinct count is unknown: report it as a lower bound.
+    if (groups.skippedOverflow) {
+      LOG_ERR("FCM", "SD scan skipped %u+ font(s) without a scan slot:%s (+more)", groups.skippedTracked, ids);
+    } else {
+      LOG_ERR("FCM", "SD scan skipped %u font(s) without a scan slot:%s%s", groups.skippedTracked, ids,
+              groups.skippedTracked > shown ? " (+more)" : "");
+    }
   }
   manager_->scanGroups_.release();
   return completed;
