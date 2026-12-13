@@ -188,3 +188,19 @@ ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
 - 审计 `lib/Epub/Epub/ParsedText.cpp` 里其他「每段建 `std::vector<std::string>`」的位置，列出并说明是否同类风险（只登记不改）。
 - 完成标准：主机测试用桩 renderer 造一段 N=500 词的段落，断言 `layoutAndExtractLines` 在 SD 预取这一步的堆分配次数 ≤ 常数（与 N 无关，改前 ≈N+1）；下游收到的码点集合与改前一致；真机同一本书翻 20 页不再出现 `abort()`/`Reset reason: 4`（基线：第 3 页崩溃）；`pio run -e default` 通过。
 - 依赖：T12 完成后同一文件线更顺（可并行，改的是不同文件）。改动文件：`lib/Epub/Epub/ParsedText.cpp`、`lib/GfxRenderer/GfxRenderer.*`（仅新增重载）、`test/`。
+
+## 真机基线（2026-12-13，device_test，master + T1/T2，8 秒翻页间隔）
+
+书：《余华作品全集(套装共13册)》，同一位置起翻，6 页样本全部完整渲染。
+
+| 指标 | 值 |
+|---|---|
+| `total` 中位数 | 4,739.5 ms |
+| `total` 最大值 | 6,286 ms |
+| `Min Free` 最低 | 1,608 B |
+| `MaxAlloc` 最低 | 5,108 B |
+| `SD font prewarm unavailable` | 6/6 页 |
+| `buildAdvanceTable` 分配失败 | 每页发生（16,384 B 请求） |
+| 6 秒间隔复跑 | 6 页里 <2 页完整，第 3 页 `abort()` / `Reset reason: 4` |
+
+结论：reading 时最大连续块只有 5 KB 量级，页渲染 4.7–6.3 秒全部走 overflow 逐字读；任何"降内存崩溃 / 提速度"的改动都必须对着这组数字验。
