@@ -158,3 +158,33 @@ dev-2 把改动前后各构建一次对比：**固件 Flash 字节完全相同�
 - 做法：`test/run_gate.py` 的 firmware-build 阶段用独占 `fcntl.flock` 持共享锁（默认 `~/.cache/crosspoint/gate-build.lock`），拿不到就打印 `[wait]` 并阻塞（45 分钟上限）；非 POSIX 平台打印警告照旧执行；单实例不得多等。
 - 完成标准：`test/run_gate_build_lock_test.py` 用假 pio 证明两个 gate 实例不重叠且出现 `[wait]`；单实例无等待；全量门禁通过。
 - 依赖：T1（已合并）。改动文件：`test/run_gate.py`、`test/run_gate_build_lock_test.py`、`test/gate_tests.txt`。
+
+## 真机崩溃定位（2026-12-13，中文书第 3 页）
+
+`《余华作品全集(套装共13册)》`，`device_test` 固件（master + T1/T2 之前），6 秒翻页间隔：
+
+```
+[19157] [ERS] Page render: prewarm=112ms bw_render=4103ms display=1779ms total=5994ms
+[30866] [ERS] Page render: prewarm=110ms bw_render=4112ms display=14ms total=4236ms
+[31393] [ERR] [SDCF] buildAdvanceTable: failed to allocate codepoint buffer (16384 bytes)
+[31522] [ERR] [SDCF] buildAdvanceTable: failed to allocate codepoint buffer (16384 bytes)
+abort() was called at PC 0x421c8133 on core 0
+Reset reason: 4 (panic)
+```
+
+`addr2line` 解出的调用链（`firmware.elf` 逐帧）：
+
+```
+operator new        (libsupc++/new_op.cc:55)  → std::bad_alloc → __terminate → abort
+vector<std::string>::reserve/emplace_back
+ParsedText::layoutAndExtractLines   lib/Epub/Epub/ParsedText.cpp:620
+ParsedText::pushWord                lib/Epub/Epub/ParsedText.cpp:279
+```
+
+崩溃点代码（`ParsedText.cpp:619-624`）：为把整段词交给 SD 字体做 advance 预取，构造了 `std::vector<std::string> sdCardWords`，每个词一次堆分配；此时堆只剩 ~8 KB，扩容失败 → `bad_alloc` → 异常被禁用 → terminate → abort。
+
+### T15 布局阶段不得因 bad_alloc 终止
+- 把 `sdCardWords`（`std::vector<std::string>`）换掉：给 `renderer.ensureSdCardFontReady(...)` 增加按「arena + offsets/lengths」或 `std::span<const std::string_view>` 接收的入口，直接复用 `ParsedText` 已有的 `wordArena/wordOffsets/wordLengths`，不再逐词建 string。
+- 审计 `lib/Epub/Epub/ParsedText.cpp` 里其他「每段建 `std::vector<std::string>`」的位置，列出并说明是否同类风险（只登记不改）。
+- 完成标准：主机测试用桩 renderer 造一段 N=500 词的段落，断言 `layoutAndExtractLines` 在 SD 预取这一步的堆分配次数 ≤ 常数（与 N 无关，改前 ≈N+1）；下游收到的码点集合与改前一致；真机同一本书翻 20 页不再出现 `abort()`/`Reset reason: 4`（基线：第 3 页崩溃）；`pio run -e default` 通过。
+- 依赖：T12 完成后同一文件线更顺（可并行，改的是不同文件）。改动文件：`lib/Epub/Epub/ParsedText.cpp`、`lib/GfxRenderer/GfxRenderer.*`（仅新增重载）、`test/`。
