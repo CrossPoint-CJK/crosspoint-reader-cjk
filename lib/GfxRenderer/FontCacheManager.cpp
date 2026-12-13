@@ -68,6 +68,11 @@ void FontCacheManager::resetStats() {
 bool FontCacheManager::isScanning() const { return scanMode_ == ScanMode::Scanning; }
 
 void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::Style style) {
+  if (sdCardFonts_.count(fontId)) {
+    sdScan_.append(text, fontId, style);
+    return;
+  }
+  if (scanText_.empty()) scanText_.reserve(2048);
   scanText_ += text;
   if (scanFontId_ < 0) scanFontId_ = fontId;
   const uint8_t baseStyle = static_cast<uint8_t>(style) & 0x03;
@@ -87,7 +92,7 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manage
   manager_->clearCache();
   manager_->resetStats();
   manager_->scanText_.clear();
-  manager_->scanText_.reserve(2048);  // Pre-allocate to avoid heap fragmentation from repeated concat
+  manager_->sdScan_.count = 0;
   memset(manager_->scanStyleCounts_, 0, sizeof(manager_->scanStyleCounts_));
   manager_->scanFontId_ = -1;
 }
@@ -96,7 +101,19 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
                                                        const void* cancellationContext) {
   if (!active_) return false;
   manager_->scanMode_ = ScanMode::None;
-  if (manager_->scanText_.empty()) return true;
+  auto& scan = manager_->sdScan_;
+  bool sdCompleted = true;
+  if (scan.count) {
+    if (scan.dropped) {
+      LOG_DBG("FCM", "SD scan dropped %u codepoint(s) at capacity", scan.dropped);
+    }
+    const auto it = manager_->sdCardFonts_.find(scan.fontId);
+    sdCompleted = it != manager_->sdCardFonts_.end() &&
+                  it->second->prewarm(scan.codepoints, scan.count, SdCardFont::MAX_PAGE_GLYPHS, scan.styleMask, false,
+                                      isCancelled, cancellationContext) >= 0;
+    scan.count = 0;
+  }
+  if (manager_->scanText_.empty()) return sdCompleted;
 
   // Build style bitmask from all styles that appeared during the scan
   uint8_t styleMask = 0;
@@ -105,8 +122,8 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
   }
   if (styleMask == 0) styleMask = 1;  // default to regular
 
-  const bool completed = manager_->prewarmCache(manager_->scanFontId_, manager_->scanText_.c_str(), styleMask,
-                                                isCancelled, cancellationContext);
+  const bool completed = sdCompleted && manager_->prewarmCache(manager_->scanFontId_, manager_->scanText_.c_str(),
+                                                               styleMask, isCancelled, cancellationContext);
 
   // Free scan string memory
   manager_->scanText_.clear();
@@ -118,6 +135,7 @@ void FontCacheManager::PrewarmScope::cancel() {
   if (!active_) return;
   manager_->scanMode_ = ScanMode::None;
   manager_->clearCache();
+  manager_->sdScan_.count = 0;
   manager_->scanText_.clear();
   manager_->scanText_.shrink_to_fit();
   memset(manager_->scanStyleCounts_, 0, sizeof(manager_->scanStyleCounts_));

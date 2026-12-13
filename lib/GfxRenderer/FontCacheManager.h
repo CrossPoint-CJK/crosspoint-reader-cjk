@@ -6,6 +6,8 @@
 #include <map>
 #include <string>
 
+#include "CjkCodepointScan.h"
+
 class FontDecompressor;
 class SdCardFont;
 
@@ -56,4 +58,5 @@ class FontCacheManager {
   std::string scanText_;
   uint32_t scanStyleCounts_[4] = {};
   int scanFontId_ = -1;
+  CjkCodepointScan sdScan_;
 };

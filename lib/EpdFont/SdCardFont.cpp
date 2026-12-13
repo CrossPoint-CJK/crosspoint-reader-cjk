@@ -897,15 +897,6 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   if (styleMask == 0) return 0;
 
   unsigned long startMs = millis();
-  prewarmCancelled_ = false;
-  prewarmCancellationCallback_ = isCancelled;
-  prewarmCancellationContext_ = cancellationContext;
-  const auto finish = [this](const int result) {
-    prewarmCancellationCallback_ = nullptr;
-    prewarmCancellationContext_ = nullptr;
-    prewarmCancelled_ = false;
-    return result;
-  };
 
   // Step 1: Extract unique codepoints from UTF-8 text (shared across all styles).
   // Dedup uses O(n^2) linear scan — worst case is MAX_PAGE_GLYPHS (512) unique codepoints
@@ -935,14 +926,14 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   std::unique_ptr<uint32_t[]> codepoints(new (std::nothrow) uint32_t[codepointCapacity > 0 ? codepointCapacity : 1]);
   if (!codepoints) {
     LOG_ERR("SDCF", "Failed to allocate codepoint buffer (%u bytes)", codepointCapacity * sizeof(uint32_t));
-    return finish(-1);
+    return PREWARM_FAILED;
   }
   uint32_t cpCount = 0;
 
   const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8Text);
   while (*p && cpCount < codepointCapacity) {
     if ((cpCount & 0x0Fu) == 0 && cancellationRequested(isCancelled, cancellationContext)) {
-      return finish(PREWARM_CANCELLED);
+      return PREWARM_CANCELLED;
     }
     uint32_t cp = utf8NextCodepoint(&p);
     if (cp == 0) break;
@@ -958,6 +949,33 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
       codepoints[cpCount++] = cp;
     }
   }
+
+  const int result =
+      prewarm(codepoints.get(), cpCount, codepointCapacity, styleMask, metadataOnly, isCancelled, cancellationContext);
+  if (result >= 0) stats_.prewarmTotalMs = millis() - startMs;
+  return result;
+}
+
+int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepointCapacity, uint8_t styleMask,
+                        bool metadataOnly, CancellationCallback isCancelled, const void* cancellationContext) {
+  if (!loaded_ || !codepoints || !codepointCapacity || cpCount > codepointCapacity ||
+      codepointCapacity > MAX_PAGE_GLYPHS) {
+    return PREWARM_FAILED;
+  }
+  if (cancellationRequested(isCancelled, cancellationContext)) return PREWARM_CANCELLED;
+  styleMask = resolveStyleMask(styleMask);
+  if (styleMask == 0) return 0;
+
+  const unsigned long startMs = millis();
+  prewarmCancelled_ = false;
+  prewarmCancellationCallback_ = isCancelled;
+  prewarmCancellationContext_ = cancellationContext;
+  const auto finish = [this](const int result) {
+    prewarmCancellationCallback_ = nullptr;
+    prewarmCancellationContext_ = nullptr;
+    prewarmCancelled_ = false;
+    return result;
+  };
 
   // Always include the replacement character
   {
@@ -1018,14 +1036,14 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   }
 
   // Sort codepoints for ordered interval building
-  std::sort(codepoints.get(), codepoints.get() + cpCount);
+  std::sort(codepoints, codepoints + cpCount);
 
   // Prewarm each requested style
   int totalMissed = 0;
   for (uint8_t si = 0; si < MAX_STYLES; si++) {
     if (cancellationRequested(isCancelled, cancellationContext)) return finish(PREWARM_CANCELLED);
     if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
-    const int styleResult = prewarmStyle(si, codepoints.get(), cpCount, metadataOnly);
+    const int styleResult = prewarmStyle(si, codepoints, cpCount, metadataOnly);
     if (prewarmCancelled_) return finish(PREWARM_CANCELLED);
     if (styleResult < 0) return finish(PREWARM_FAILED);
     totalMissed += styleResult;
