@@ -55,8 +55,6 @@ class FontCacheManager {
 
   enum class ScanMode : uint8_t { None, Scanning };
   ScanMode scanMode_ = ScanMode::None;
-  std::string scanText_;
-  uint32_t scanStyleCounts_[4] = {};
-  int scanFontId_ = -1;
   CjkCodepointScan sdScan_;
+  CjkScanTextGroups scanGroups_;
 };
