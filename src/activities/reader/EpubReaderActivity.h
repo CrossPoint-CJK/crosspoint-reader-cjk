@@ -15,6 +15,8 @@
 #include "activities/Activity.h"
 
 class EpubReaderActivity final : public Activity {
+  // Prewarm failures for the page currently being rendered (telemetry only).
+  uint32_t pagePrewarmFails_ = 0;
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Section> section = nullptr;
   int currentSpineIndex = 0;

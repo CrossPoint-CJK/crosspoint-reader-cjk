@@ -1912,11 +1912,13 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
         // through the bounded overflow cache is slower, but avoids missing characters.
         prewarmScope->cancel();
         prewarmScope.reset();
+        ++pagePrewarmFails_;
         LOG_INF("ERS", "SD font prewarm unavailable; rendering page through bounded overflow cache");
       }
     }
   }
   const auto tPrewarm = millis();
+  pagePrewarmFails_ = 0;
 
   const bool darkMode = renderer.isDarkMode();
   forcedRefreshPending = false;
@@ -2224,6 +2226,10 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       if (!renderer.storeBwBuffer()) {
         LOG_ERR("ERS", "Failed to store BW buffer for grayscale render; skipping grayscale this page");
         const auto tEnd = millis();
+        LOG_INF("PW", "page=%d prewarm_ms=%lu fails=%u render_ms=%lu free=%u max=%u", lastPaintedPage,
+                static_cast<unsigned long>(tPrewarm - t0), pagePrewarmFails_,
+                static_cast<unsigned long>(tEnd - tPrewarm), static_cast<unsigned>(ESP.getFreeHeap()),
+                static_cast<unsigned>(ESP.getMaxAllocHeap()));
         LOG_DBG("ERS", "Page render: prewarm=%lums bw_render=%lums display=%lums total=%lums", tPrewarm - t0,
                 tBwRender - tPrewarm, tDisplay - tBwRender, tEnd - t0);
         return;

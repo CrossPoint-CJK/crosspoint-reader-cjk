@@ -935,7 +935,15 @@ int32_t SdCardFont::findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) 
 int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly, CancellationCallback isCancelled,
                         const void* cancellationContext) {
   if (!loaded_) return -1;
-  if (cancellationRequested(isCancelled, cancellationContext)) return PREWARM_CANCELLED;
+  if (cancellationRequested(isCancelled, cancellationContext)) {
+    LOG_INF("PW", "fail reason=timeout need=0 maxAlloc=%u free=%u glyphs=0",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
+    LOG_INF("PW", "fail reason=timeout need=0 maxAlloc=%u free=%u glyphs=0",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
+    return PREWARM_CANCELLED;
+  }
   styleMask = resolveStyleMask(styleMask);
   if (styleMask == 0) return 0;
 
@@ -976,6 +984,9 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8Text);
   while (*p && cpCount < codepointCapacity) {
     if ((cpCount & 0x0Fu) == 0 && cancellationRequested(isCancelled, cancellationContext)) {
+      LOG_INF("PW", "fail reason=timeout need=0 maxAlloc=%u free=%u glyphs=0",
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
       return PREWARM_CANCELLED;
     }
     uint32_t cp = utf8NextCodepoint(&p);
@@ -1010,11 +1021,17 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
   // up front: the caller falls back to per-glyph overflow rendering.
   const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
   if (maxBlock < PREWARM_MIN_HEAP_BYTES) {
-    LOG_ERR("SDCF", "prewarm refused: maxAlloc=%u < %u, cp=%u", static_cast<unsigned>(maxBlock),
-            static_cast<unsigned>(PREWARM_MIN_HEAP_BYTES), cpCount);
+    LOG_ERR("PW", "fail reason=alloc need=%u maxAlloc=%u free=%u glyphs=%u",
+            static_cast<unsigned>(PREWARM_MIN_HEAP_BYTES), static_cast<unsigned>(maxBlock),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(cpCount));
     return PREWARM_FAILED;
   }
-  if (cancellationRequested(isCancelled, cancellationContext)) return PREWARM_CANCELLED;
+  if (cancellationRequested(isCancelled, cancellationContext)) {
+    LOG_INF("PW", "fail reason=timeout need=0 maxAlloc=%u free=%u glyphs=0",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
+    return PREWARM_CANCELLED;
+  }
   styleMask = resolveStyleMask(styleMask);
   if (styleMask == 0) return 0;
 
