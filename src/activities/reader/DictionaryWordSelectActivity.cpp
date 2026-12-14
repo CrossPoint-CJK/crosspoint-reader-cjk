@@ -73,7 +73,7 @@ void DictionaryWordSelectActivity::extractWords() {
 
   for (const auto& element : page->elements) {
     if (element->getTag() != TAG_PageLine) continue;
-    const auto* line = static_cast<const PageLine*>(element.get());
+    const auto* line = static_cast<const PageLine*>(element);
     const auto& block = line->getBlock();
     if (!block || !block->valid()) continue;
 
