@@ -63,6 +63,7 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
   // The refresh owns the panel bus until it completes; never reclaim inside it.
   OomSafeNet::CriticalSection criticalSection;
+  OomSafeNet::reportSummary();
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
