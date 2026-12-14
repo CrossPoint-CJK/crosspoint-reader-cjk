@@ -71,3 +71,4 @@ run_oom_safety_net_test.py
 run_page_element_arena_test.py
 run_advance_buffer_test.py
 run_word_arena_test.py
+run_small_chunk_array_test.py
