@@ -38,6 +38,11 @@ class SdCardFontSystem {
   /// Unload resident SD reader/UI fonts before a memory-heavy network operation.
   /// The configured selections remain persisted and ensureLoaded() restores them later.
   void releaseResidentFonts(GfxRenderer& renderer);
+  // Reading shows the reader face plus the small top-bar face; the 12pt/10pt UI faces
+  // are only needed by menus, so they are freed on entering the reader and restored on
+  // exit. Both callers hold the render lock.
+  void releaseUiFacesForReading(GfxRenderer& renderer);
+  void restoreUiFaces(GfxRenderer& renderer);
   /// Resolve an SD card font ID from family name + fontSize enum.
   /// Returns 0 if not found. Used by CrossPointSettings::getReaderFontId().
   int resolveFontId(const char* familyName, uint8_t fontSizeEnum) const;
