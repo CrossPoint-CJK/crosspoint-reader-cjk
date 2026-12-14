@@ -91,6 +91,24 @@ class ArenaWordIterator {
   uint32_t index_;
 };
 
+// Feeds a caller callback to buildAdvanceTableRange without materialising the words.
+class SourceWordIterator {
+ public:
+  SourceWordIterator(SdCardFont::WordSourceFn source, void* ctx, uint32_t index = 0)
+      : source_(source), ctx_(ctx), index_(index) {}
+  const char* operator*() const { return source_(ctx_, index_); }
+  SourceWordIterator& operator++() {
+    ++index_;
+    return *this;
+  }
+  bool operator!=(const SourceWordIterator& other) const { return index_ != other.index_; }
+
+ private:
+  SdCardFont::WordSourceFn source_;
+  void* ctx_;
+  uint32_t index_;
+};
+
 // resetStyleMiniData retention bounds (see the PerStyle comment in the header).
 constexpr size_t MINI_RETAIN_MIN_FREE_HEAP = 40 * 1024;
 constexpr uint8_t MINI_UNDERUSE_RUNS_BEFORE_FREE = 3;
@@ -1722,6 +1740,13 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
   const int totalMissed = fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
   stats_.prewarmTotalMs = millis() - startMs;
   return totalMissed;
+}
+
+int SdCardFont::buildAdvanceTable(WordSourceFn source, void* ctx, uint32_t wordCount, bool includeHyphen,
+                                  uint8_t styleMask, const char* extraText) {
+  if (source == nullptr) return -1;
+  return buildAdvanceTableRange(SourceWordIterator(source, ctx, 0), SourceWordIterator(source, ctx, wordCount), false,
+                                includeHyphen, styleMask, extraText);
 }
 
 int SdCardFont::buildAdvanceTable(const char* utf8Text, uint8_t styleMask, const char* extraText) {

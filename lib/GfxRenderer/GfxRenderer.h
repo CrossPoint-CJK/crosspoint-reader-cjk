@@ -234,6 +234,10 @@ class GfxRenderer {
                              uint8_t styleMask = 0x0F) const;
   // Zero-copy variant for layout: words are NUL-terminated slices of a caller-owned
   // arena addressed by wordOffsets, so no per-word std::string is built.
+  // Words arrive one at a time so a block-chained arena never needs a flat buffer.
+  using WordSource = const char* (*)(void* ctx, uint32_t index);
+  void ensureSdCardFontReady(int fontId, WordSource source, void* ctx, uint32_t wordCount, bool includeHyphen,
+                             uint8_t styleMask = 0x0F) const;
   void ensureSdCardFontReady(int fontId, const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount,
                              bool includeHyphen, uint8_t styleMask = 0x0F) const;
   // Reset only the advance-only layout table for an SD font. Page bitmap

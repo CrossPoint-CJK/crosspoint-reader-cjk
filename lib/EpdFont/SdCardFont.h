@@ -83,6 +83,11 @@ class SdCardFont {
                         const char* extraText = nullptr);
   // Zero-copy entry for layout: words are NUL-terminated slices of a caller-owned
   // arena addressed by wordOffsets[0 .. wordCount-1] (see ParsedText::wordArena).
+  // Words supplied one at a time by a caller-owned callback, so a block-chained arena can
+  // feed the advance scan without ever building a flat buffer.
+  using WordSourceFn = const char* (*)(void* ctx, uint32_t index);
+  int buildAdvanceTable(WordSourceFn source, void* ctx, uint32_t wordCount, bool includeHyphen,
+                        uint8_t styleMask = 0x0F, const char* extraText = nullptr);
   int buildAdvanceTable(const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount, bool includeHyphen,
                         uint8_t styleMask = 0x0F, const char* extraText = nullptr);
 
