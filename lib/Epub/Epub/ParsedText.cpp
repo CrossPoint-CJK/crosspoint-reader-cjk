@@ -269,6 +269,12 @@ bool isWordCharacter(uint32_t cp) {
 
 }  // namespace
 
+namespace {
+// Step size for the flat word arena. Small enough that a reserve never needs a large
+// contiguous block, large enough that a section still amortizes to few reallocations.
+constexpr size_t kArenaGrowthStep = 8192;
+}  // namespace
+
 bool ParsedText::heapAllowsGrowth(const size_t bytes) {
   if (TokenCapacityGuard::canAllocate(bytes, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) return true;
   if (!tokenCapacityExhausted_) {
@@ -287,9 +293,18 @@ bool ParsedText::heapAllowsGrowth(const size_t bytes) {
 bool ParsedText::admitsArenaGrowth(const size_t bytes) {
   const size_t required = wordArena.size() + bytes;
   if (required <= wordArena.capacity()) return true;
-  size_t growth = wordArena.capacity() > 0 ? wordArena.capacity() : required;
-  while (growth < required) growth *= 2;
-  return heapAllowsGrowth(growth);
+  // Grow in fixed steps instead of doubling. A doubling vector holding a dense CJK section
+  // asks for twice its size as a single contiguous block and briefly holds both copies, which
+  // is what left the largest free block in single digits while a page was being deserialized.
+  size_t growth = wordArena.capacity() == 0 ? kArenaGrowthStep : wordArena.capacity();
+  while (growth < required) growth += kArenaGrowthStep;
+  if (!heapAllowsGrowth(growth)) return false;
+  const size_t capacityBefore = wordArena.capacity();
+  wordArena.reserve(growth);
+  if (wordArena.capacity() > capacityBefore) {
+    HeapInventory::addParsedTextBytes(wordArena.capacity() - capacityBefore);
+  }
+  return true;
 }
 
 void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Style style, const bool continues,
@@ -318,7 +333,6 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
   }
   if (!admitsArenaGrowth(word.size() + 1)) return;
   const size_t offset = wordArena.size();
-  const size_t arenaCapacityBefore = wordArena.capacity();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
   wordOffsets.push_back(static_cast<uint32_t>(offset));
@@ -327,15 +341,11 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
   wordContinues.push_back(continues);
   wordNoSpaceBefore.push_back(noSpaceBefore);
   wordIsFocusSuffix.push_back(isFocusSuffix);
-  if (wordArena.capacity() != arenaCapacityBefore) {
-    HeapInventory::addParsedTextBytes(wordArena.capacity() - arenaCapacityBefore);
-  }
 }
 
 void ParsedText::replaceWord(const size_t index, const std::string_view word) {
   if (!admitsArenaGrowth(word.size() + 1)) return;
   const size_t offset = wordArena.size();
-  const size_t arenaCapacityBefore = wordArena.capacity();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
   wordOffsets[index] = static_cast<uint32_t>(offset);
