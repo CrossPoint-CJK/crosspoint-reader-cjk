@@ -38,6 +38,10 @@
 // entirely when no word on the line has a split (zero per-word RAM cost when
 // focus reading is disabled).
 class TextBlock final : public Block {
+ public:
+  // Bytes this block actually holds on the heap, for the heap inventory.
+  size_t residentBytes() const { return arena ? arenaSize(numWords, focusPresent, textBytes) : 0; }
+
  private:
   BlockStyle blockStyle;
   uint16_t numWords = 0;

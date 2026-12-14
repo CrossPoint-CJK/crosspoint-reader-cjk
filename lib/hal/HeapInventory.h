@@ -15,6 +15,12 @@ void removeArenaBlock();
 void addPage();
 void removePage();
 void setAdvanceBytes(std::size_t bytes);
+void addPageBytes(std::size_t bytes);
+void removePageBytes(std::size_t bytes);
+
+// One [MEM] line per rendered page (ENABLE_SERIAL_LOG only), so the reading-phase
+// footprint is visible page by page instead of only when the heap is already dying.
+void logPage(std::size_t pageIndex);
 
 struct Snapshot {
   std::size_t freeBytes;
@@ -23,6 +29,7 @@ struct Snapshot {
   std::size_t arenaBlocks;
   std::size_t pages;
   std::size_t advanceBytes;
+  std::size_t pageBytes;
   std::size_t totalBytes;
 };
 

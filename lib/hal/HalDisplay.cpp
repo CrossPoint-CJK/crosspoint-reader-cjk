@@ -1,5 +1,6 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#include <HeapInventory.h>
 #include <HeapTrace.h>
 #include <OomSafeNet.h>
 
@@ -64,6 +65,10 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
 
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
   HeapTrace::summaryIfLow();
+  {
+    static std::size_t paintedPages = 0;
+    HeapInventory::logPage(++paintedPages);
+  }
   // The refresh owns the panel bus until it completes; never reclaim inside it.
   OomSafeNet::CriticalSection criticalSection;
   OomSafeNet::reportSummary();

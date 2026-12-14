@@ -10,6 +10,7 @@ std::size_t parsedTextBytes = 0;
 std::size_t arenaBlocks = 0;
 std::size_t pages = 0;
 std::size_t advanceBytes = 0;
+std::size_t pageBytes = 0;
 bool lowHeapReported = false;
 
 constexpr std::size_t kLowHeapThreshold = 4096;
@@ -36,6 +37,10 @@ void removePage() {
 
 void setAdvanceBytes(const std::size_t bytes) { advanceBytes = bytes; }
 
+void addPageBytes(const std::size_t bytes) { pageBytes += bytes; }
+
+void removePageBytes(const std::size_t bytes) { pageBytes = bytes > pageBytes ? 0 : pageBytes - bytes; }
+
 Snapshot snapshot() {
   return {heap_caps_get_free_size(MALLOC_CAP_8BIT),
           heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
@@ -43,7 +48,20 @@ Snapshot snapshot() {
           arenaBlocks,
           pages,
           advanceBytes,
+          pageBytes,
           heap_caps_get_total_size(MALLOC_CAP_8BIT)};
+}
+
+void logPage(const std::size_t pageIndex) {
+#ifdef ENABLE_SERIAL_LOG
+  LOG_INF("MEM", "page=%u free=%u max=%u pages=%u pageBytes=%u glyphs=? prewarm=? arena=%u parsedText=%u advance=%u",
+          static_cast<unsigned>(pageIndex), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), static_cast<unsigned>(pages),
+          static_cast<unsigned>(pageBytes), static_cast<unsigned>(arenaBlocks * 1024),
+          static_cast<unsigned>(parsedTextBytes), static_cast<unsigned>(advanceBytes));
+#else
+  (void)pageIndex;
+#endif
 }
 
 void logIfLowHeap(const std::size_t freeBytes, [[maybe_unused]] const std::size_t largestBlock) {
