@@ -7,6 +7,7 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <HeapTrace.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -181,6 +182,7 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
 }  // namespace
 
 void EpubReaderActivity::onEnter() {
+  HeapTrace::mark("reader-enter");
   Activity::onEnter();
 
   if (!epub) {

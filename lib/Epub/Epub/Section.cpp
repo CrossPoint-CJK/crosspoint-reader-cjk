@@ -1,6 +1,7 @@
 #include "Section.h"
 
 #include <HalStorage.h>
+#include <HeapTrace.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <OomSafeNet.h>
@@ -831,6 +832,7 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
 }
 
 std::unique_ptr<Page> Section::loadPage(const int page) {
+  static bool firstLoad = true;
   // The page being deserialized must survive any heap reclaim triggered by the
   // allocations it is making right now.
   OomSafeNet::CriticalSection criticalSection;
@@ -846,7 +848,12 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
   if (page >= onDisk) {
     return nullptr;
   }
-  return loadPageAt(page);
+  auto loaded = loadPageAt(page);
+  if (firstLoad) {
+    firstLoad = false;
+    HeapTrace::mark("section-first-load");
+  }
+  return loaded;
 }
 
 std::string Section::getTextFromSectionFile() {
