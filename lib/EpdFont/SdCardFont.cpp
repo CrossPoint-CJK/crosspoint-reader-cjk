@@ -14,6 +14,7 @@
 
 #include "AdvanceBuffer.h"
 #include "EpdFontFamily.h"
+#include "SmallChunkArray.h"
 
 static_assert(sizeof(EpdGlyph) == 16, "EpdGlyph must be 16 bytes to match .cpfont file layout");
 static_assert(sizeof(EpdUnicodeInterval) == 12, "EpdUnicodeInterval must be 12 bytes to match .cpfont file layout");
@@ -1024,7 +1025,8 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
   // old flat 4 KiB gate refused heaps that could satisfy this comfortably (maxAlloc
   // 1.1-3.2 KiB with 2-7.8 KiB free), pushing every page onto the slow overflow path.
   const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-  const size_t prewarmNeed = static_cast<size_t>(cpCount) * (sizeof(uint32_t) * 3) + 128;
+  // One 512 B block for the mapping/read-order chunk chain plus a small header margin.
+  const size_t prewarmNeed = 512 + 64;
   if (maxBlock < prewarmNeed) {
     LOG_ERR("PW", "fail reason=alloc need=%u maxAlloc=%u free=%u glyphs=%u", static_cast<unsigned>(prewarmNeed),
             static_cast<unsigned>(maxBlock), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
@@ -1175,8 +1177,11 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     uint32_t codepoint;
     int32_t globalIndex;
   };
-  CpGlyphMapping* mappings = new (std::nothrow) CpGlyphMapping[cpCount];
-  if (!mappings) {
+  // Both working arrays are block-chained: on the drained heaps seen on device a flat
+  // 1.4-1.7 KB request fails while 512 B blocks still fit. Raised here so every early
+  // return frees them automatically.
+  SmallChunkArray<CpGlyphMapping, 512> mappings;
+  if (!mappings.resize(cpCount)) {
     LOG_ERR("SDCF", "Failed to allocate mapping array for style %u", styleIdx);
     return PREWARM_FAILED;
   }
@@ -1184,7 +1189,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   uint32_t validCount = 0;
   for (uint32_t i = 0; i < cpCount; i++) {
     if ((i & 0x0Fu) == 0 && cancelled()) {
-      delete[] mappings;
       return cancel();
     }
     int32_t idx = findGlobalGlyphIndex(s, codepoints[i]);
@@ -1198,7 +1202,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
 
   if (validCount == 0) {
     freeStyleMiniData(s);
-    delete[] mappings;
     s.epdFont.data = &s.stubData;
     return missed;
   }
@@ -1217,7 +1220,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
 
   if (!ensureArrayCapacity(s.miniIntervals, s.miniIntervalCapacity, validCount)) {
     LOG_ERR("SDCF", "Failed to allocate mini intervals for style %u", styleIdx);
-    delete[] mappings;
     return PREWARM_FAILED;
   }
 
@@ -1225,7 +1227,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   uint32_t rangeStart = 0;
   for (uint32_t i = 1; i <= validCount; i++) {
     if ((i & 0x0Fu) == 0 && cancelled()) {
-      delete[] mappings;
       return cancel();
     }
     if (i == validCount || mappings[i].codepoint != mappings[i - 1].codepoint + 1) {
@@ -1240,29 +1241,25 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   // Mini glyph array (reused across pages when it fits)
   if (!ensureArrayCapacity(s.miniGlyphs, s.miniGlyphCapacity, validCount)) {
     LOG_ERR("SDCF", "Failed to allocate mini glyphs for style %u", styleIdx);
-    delete[] mappings;
     freeStyleMiniData(s);
     return PREWARM_FAILED;
   }
   s.miniGlyphCount = validCount;
 
   // Build sorted read order for sequential I/O
-  uint32_t* readOrder = new (std::nothrow) uint32_t[validCount];
-  if (!readOrder) {
+  SmallChunkArray<uint32_t, 512> readOrder;
+  if (!readOrder.resize(validCount)) {
     LOG_ERR("SDCF", "Failed to allocate read order for style %u", styleIdx);
-    delete[] mappings;
     freeStyleMiniData(s);
     return PREWARM_FAILED;
   }
   for (uint32_t i = 0; i < validCount; i++) readOrder[i] = i;
-  std::sort(readOrder, readOrder + validCount,
+  std::sort(readOrder.begin(), readOrder.end(),
             [&](uint32_t a, uint32_t b) { return mappings[a].globalIndex < mappings[b].globalIndex; });
 
   HalFile file;
   if (!Storage.openFileForRead("SDCF", filePath_, file)) {
     LOG_ERR("SDCF", "Failed to reopen .cpfont for prewarm (style %u)", styleIdx);
-    delete[] readOrder;
-    delete[] mappings;
     freeStyleMiniData(s);
     return PREWARM_FAILED;
   }
@@ -1279,8 +1276,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   int32_t lastReadIndex = INT32_MIN;
   for (uint32_t i = 0; i < validCount; i++) {
     if (cancelled()) {
-      delete[] readOrder;
-      delete[] mappings;
       return cancel();
     }
     uint32_t mapIdx = readOrder[i];
@@ -1291,8 +1286,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
       if (!file.seekSet(fileOff)) {
         LOG_ERR("SDCF", "Prewarm: failed to seek to glyph %d (style %u)", gIdx, styleIdx);
         file.close();
-        delete[] readOrder;
-        delete[] mappings;
         freeStyleMiniData(s);
         return PREWARM_FAILED;
       }
@@ -1300,8 +1293,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     }
     if (file.read(reinterpret_cast<uint8_t*>(&s.miniGlyphs[mapIdx]), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
       LOG_ERR("SDCF", "Prewarm: short glyph read (style %u, glyph %d)", styleIdx, gIdx);
-      delete[] readOrder;
-      delete[] mappings;
       freeStyleMiniData(s);
       return PREWARM_FAILED;
     }
@@ -1314,8 +1305,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     // Compute total bitmap size
     for (uint32_t i = 0; i < validCount; i++) {
       if ((i & 0x0Fu) == 0 && cancelled()) {
-        delete[] readOrder;
-        delete[] mappings;
         return cancel();
       }
       totalBitmapSize += s.miniGlyphs[i].dataLength;
@@ -1337,23 +1326,19 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     }
     if (!s.miniBitmapUsesCoverageArena && !ensureArrayCapacity(s.miniBitmap, s.miniBitmapCapacity, totalBitmapSize)) {
       LOG_ERR("SDCF", "Failed to allocate mini bitmap (%u bytes) for style %u", totalBitmapSize, styleIdx);
-      delete[] readOrder;
-      delete[] mappings;
       freeStyleMiniData(s);
       return PREWARM_FAILED;
     }
     s.miniBitmapUsed = totalBitmapSize;  // underuse-hysteresis signal for resetStyleMiniData
 
     // Read bitmap data sorted by file offset
-    std::sort(readOrder, readOrder + validCount,
+    std::sort(readOrder.begin(), readOrder.end(),
               [&](uint32_t a, uint32_t b) { return s.miniGlyphs[a].dataOffset < s.miniGlyphs[b].dataOffset; });
 
     uint32_t miniBitmapOffset = 0;
     uint32_t lastBitmapEnd = UINT32_MAX;
     for (uint32_t i = 0; i < validCount; i++) {
       if (cancelled()) {
-        delete[] readOrder;
-        delete[] mappings;
         return cancel();
       }
       uint32_t mapIdx = readOrder[i];
@@ -1369,8 +1354,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
         if (!file.seekSet(fileOff)) {
           LOG_ERR("SDCF", "Prewarm: failed to seek to bitmap (style %u)", styleIdx);
           file.close();
-          delete[] readOrder;
-          delete[] mappings;
           freeStyleMiniData(s);
           return PREWARM_FAILED;
         }
@@ -1378,8 +1361,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
       }
       if (file.read(s.miniBitmap + miniBitmapOffset, glyph.dataLength) != static_cast<int>(glyph.dataLength)) {
         LOG_ERR("SDCF", "Prewarm: short bitmap read (style %u)", styleIdx);
-        delete[] readOrder;
-        delete[] mappings;
         freeStyleMiniData(s);
         return PREWARM_FAILED;
       }
@@ -1391,8 +1372,6 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   }
 
   uint32_t sdTime = millis() - sdStart;
-  delete[] readOrder;
-  delete[] mappings;
 
   if (cancelled()) return cancel();
 
