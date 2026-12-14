@@ -1,6 +1,7 @@
 // The prewarm working arrays must never ask for a block larger than 512 B, must match the
 // flat array byte for byte across block boundaries, and must fail cleanly when the heap
 // cannot supply another block.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -70,6 +71,29 @@ void checkMatchesFlat() {
   require(chunked[perBlock].index == flat[perBlock].index, "next-block read must be exact");
 }
 
+void checkSortMatchesVector() {
+  constexpr std::size_t kCount = 300;
+  std::vector<Entry> flat(kCount);
+  SmallChunkArray<Entry, 512> chunked;
+  require(chunked.resize(kCount), "chunked array must grow for sort");
+  for (std::size_t i = 0; i < kCount; ++i) {
+    // Deterministic but scrambled so the sort has real work and crosses block borders.
+    const std::uint32_t key = static_cast<std::uint32_t>((i * 97 + 13) % 211);
+    flat[i] = {key, static_cast<std::int32_t>(i), static_cast<std::uint16_t>(i % 3)};
+    chunked[i] = flat[i];
+  }
+  const auto less = [](const Entry& a, const Entry& b) { return a.codepoint < b.codepoint; };
+  std::sort(flat.begin(), flat.end(), less);
+  std::sort(chunked.begin(), chunked.end(), less);
+  for (std::size_t i = 0; i < kCount; ++i) {
+    require(chunked[i].codepoint == flat[i].codepoint, "sorted codepoint must match the vector");
+    require(chunked[i].index == flat[i].index, "sorted index must match the vector");
+    require(chunked[i].style == flat[i].style, "sorted style must match the vector");
+  }
+  require(chunked.end() - chunked.begin() == static_cast<std::ptrdiff_t>(kCount), "iterator distance must match size");
+  require(&*chunked.begin() == &chunked[0], "begin must point at element 0");
+}
+
 void checkCleanFailure() {
   SmallChunkArray<Entry, 512> chunked;
   g_used = 0;
@@ -102,6 +126,7 @@ void checkBlockBound() {
 
 int main() {
   checkMatchesFlat();
+  checkSortMatchesVector();
   checkCleanFailure();
   checkBlockBound();
   if (failures != 0) {
