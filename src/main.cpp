@@ -12,6 +12,7 @@
 #include <HalStorage.h>
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
+#include <HeapTrace.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <OomSafeNet.h>
@@ -387,6 +388,7 @@ void releaseRebuildableCaches() {
 
 void setup() {
   BoardConfig::holdPowerRails();
+  HeapTrace::mark("setup-begin");
 
   // Hold a last-resort arena and register the rebuildable caches that a failed
   // allocation may free before giving up.
@@ -409,6 +411,7 @@ void setup() {
 #endif
 
   HalSystem::begin();
+  HeapTrace::mark("system-begin");
 
   // Read-and-clear so a panic later in setup() doesn't loop into silent reboot.
   // Bound the target range too — RTC_NOINIT memory is uninitialized on cold boot.
@@ -634,6 +637,7 @@ void setup() {
     gpio.beginAsyncInput();
   }
   allowSleepAt = millis() + 2000;
+  HeapTrace::mark("setup-end");
 }
 
 void loop() {
