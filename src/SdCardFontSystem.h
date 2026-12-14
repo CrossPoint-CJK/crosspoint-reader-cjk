@@ -81,6 +81,9 @@ class SdCardFontSystem {
   SdCardFontManager manager_;
   bool previewActive_ = false;
   std::string loadedUiFamilyName_;
+  // Hysteresis: the reader frees the large UI faces once on entry and restores them
+  // once on exit, so a changing needsReaderFontMemory() during reading cannot flap.
+  bool uiFacesReleasedForReading_ = false;
   std::atomic<bool> registryDirty_{false};
   std::atomic<bool> residentFontsDirty_{false};
 };
