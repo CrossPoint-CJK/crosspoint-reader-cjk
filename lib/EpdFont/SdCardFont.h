@@ -366,6 +366,12 @@ class SdCardFont {
   // (across calls to clearCache()) so repeated indexing of the same font
   // amortizes SD reads. Cleared only on font unload or clearPersistentCache().
   static constexpr uint32_t ADVANCE_CACHE_LIMIT = 768;
+  // One reusable codepoint scratch buffer for buildAdvanceTable. Allocating it per page
+  // (16 KiB, then failing on a drained heap) shreds the heap; it is taken once, when the
+  // heap still has room, and shrunk to what the largest free block allows.
+  uint32_t* advanceScratch_ = nullptr;
+  uint32_t advanceScratchCapacity_ = 0;
+  uint32_t acquireAdvanceScratch();
   AdvanceEntry* advanceTable_[MAX_STYLES] = {};
   uint32_t advanceTableSize_[MAX_STYLES] = {};
   bool advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16_t* outAdvance) const;
