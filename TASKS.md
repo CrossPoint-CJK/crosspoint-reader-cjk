@@ -528,3 +528,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 关键发现（都由脚本/设备逐档输出）：`parsedText=71970` 是旧计数器的累计值，不是常驻；`pageBytes` 仅 79~2161 B，页对象不是元凶；`[BUILD]` 显示首节首页一次性 27~35 KB（字形/advance/预热），后续页 free 有涨有落（页已释放）。
 
 剩余未解：`prewarm_fail` 每轮 17~24，渲染页数 18~23/24，中位 3.3~4.8s 波动；`glyphs`/`prewarm` 两项遥测仍为 `?`（无可靠口径，未编造）。
+
+## 后续两轮（2026-12-14，master `a4547b9b`，gate 6/6）
+
+- `7a3f9f24`：撤销 24 KiB word-arena 分节预算（前提是假计数器，且会让增量构建失败）。
+- `a4547b9b`：`EpubReaderActivity` 的构建失败路径原先在 `FrameBufferLoan` 存活期间调用 `showBuildError()`（`clearScreen` + `drawPopup`），真机表现为 `Store access fault` panic。现把 loan 收窄到 `buildSomeMore` 调用本身，失败分支先释放 loan 再画错误弹窗。
+- 真机 `loanfix`：`abort=0`，Guru 0，渲染 20/24，中位 4721ms；`loanfix2` 仍出现 1 次内存 abort（`MinFree 640 / MaxAlloc_min 1140`）。目前多轮里约 5/7 无 abort，尚未稳定 24/24。
