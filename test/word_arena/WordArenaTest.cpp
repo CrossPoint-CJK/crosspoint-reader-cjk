@@ -128,6 +128,19 @@ int main() {
     assigned.clear();
   }
 
+  // Section budget: once the arena reaches it, appends are refused instead of growing.
+  WordArena budgeted;
+  uint32_t budgetOffset = 0;
+  std::string fillerWord(WordArena::kBlockBytes - 8, 'z');
+  size_t appended = 0;
+  while (budgeted.append(fillerWord, budgetOffset)) {
+    ++appended;
+    require(appended <= WordArena::kSectionBudgetBlocks + 1, "arena must stop at the section budget");
+  }
+  require(budgeted.isAtCapacity(), "arena must report the section budget as reached");
+  require(budgeted.blockCount() == WordArena::kSectionBudgetBlocks, "arena must not exceed the budget blocks");
+  require(WordArena::kSectionBudgetBytes == 24 * 1024, "section budget must stay at 24 KiB");
+
   arena.clear();
   require(arena.blockCount() == 0 && arena.totalBytes() == 0, "clear must release every block");
 

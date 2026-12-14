@@ -701,7 +701,10 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
 
 std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& renderer, const int fontId) {
   std::vector<uint16_t> wordWidths;
-  wordWidths.reserve(size());
+  // The reserve is a convenience, not a requirement: on a drained heap it would fail and
+  // abort the firmware, so it is only taken when the block is actually available.
+  const size_t reserveBytes = size() * sizeof(uint16_t);
+  if (reserveBytes <= heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)) wordWidths.reserve(size());
 
   for (size_t i = 0; i < size(); ++i) {
     wordWidths.push_back(measureWordWidth(renderer, fontId, wordView(i), wordStyles[i], blockStyle.characterSpacing,
