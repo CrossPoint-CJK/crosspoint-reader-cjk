@@ -454,3 +454,17 @@ MinFree 1048 / MaxAlloc 2548   → abort 1 次 / 24 页
 ```
 
 T28（`1ffeed68`）+ T30（`8a808266`）合并后仍在第 6 处崩，`[PTX]` 守卫未触发（说明布局层准入已够用），崩点在页反序列化的缓冲区分配。这一类只有 T31 的全局 OOM 安全网能兜住。
+
+## 首次 24 页无 abort（2026-12-14，T28+T30+T31 三合一实测）
+
+```
+abort=0   [OOM]=766   [PTX]=5   renders=19/24   median=4113ms
+prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
+```
+
+**但这不是干净胜利**，两条必须修：
+
+1. **回收全是空转**：`alloc failed: request=32314 maxAlloc=23540 free=26824` → `reclaim tier2 path=glyphs free=26824/26824`（前后一个字节没变）。清缓存救不了“请求 32 KB、最大块 23.5 KB”这件事。
+2. **靠 `operator new` 返回 nullptr 才没崩**：违反 C++ 契约（`vector`/`string` 拿到空缓冲即 UB）。今天 24 页没崩，不代表所有路径都检查了返回值。
+
+修正方向（已派）：回收“无进展即停”+ 一页一行汇总日志；全局 `new` 恢复标准语义（回收无效即 terminate），改把**已知热路径调用点**（`PageLine::deserialize` 的 `make_unique<uint8_t[]>` 等）改成 nothrow + 空值优雅处理。
