@@ -62,8 +62,8 @@ bool hasReservation();
 // deserialization, never anything reachable while a lock is held.
 bool addReclaimSource(const char* name, ReclaimCallback callback);
 std::size_t reclaimSourceCount();
-// Runs every source once, logging the heap delta per source. Returns how many ran.
-std::size_t reclaimAll();
+// Runs sources until one reclaims less than `minProgressBytes`. Returns how many ran.
+std::size_t reclaimAll(std::size_t minProgressBytes = 512);
 
 void enterCritical();
 void exitCritical();
@@ -72,6 +72,12 @@ unsigned criticalDepth();
 // Releases the reservation (once) and runs the reclaim pass when the depth is zero.
 // Returns true when something was freed, i.e. an allocation retry is worthwhile.
 bool tryRelieve();
+
+// Counters for the per-page summary line.
+std::size_t eventCount();
+std::size_t recoveredBytes();
+// Emits one `[OOM] events=N recovered=M` line when anything happened; no-op otherwise.
+void reportSummary();
 
 // One allocation attempt plus one relief and a retry. Returns nullptr when the
 // request still cannot be satisfied; the caller decides whether to terminate.
