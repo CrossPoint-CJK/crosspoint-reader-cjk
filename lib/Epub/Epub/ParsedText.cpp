@@ -2,6 +2,7 @@
 
 #include <BidiUtils.h>
 #include <GfxRenderer.h>
+#include <HeapInventory.h>
 #include <Logging.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>
@@ -317,6 +318,7 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
   }
   if (!admitsArenaGrowth(word.size() + 1)) return;
   const size_t offset = wordArena.size();
+  const size_t arenaCapacityBefore = wordArena.capacity();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
   wordOffsets.push_back(static_cast<uint32_t>(offset));
@@ -325,11 +327,15 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
   wordContinues.push_back(continues);
   wordNoSpaceBefore.push_back(noSpaceBefore);
   wordIsFocusSuffix.push_back(isFocusSuffix);
+  if (wordArena.capacity() != arenaCapacityBefore) {
+    HeapInventory::addParsedTextBytes(wordArena.capacity() - arenaCapacityBefore);
+  }
 }
 
 void ParsedText::replaceWord(const size_t index, const std::string_view word) {
   if (!admitsArenaGrowth(word.size() + 1)) return;
   const size_t offset = wordArena.size();
+  const size_t arenaCapacityBefore = wordArena.capacity();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
   wordOffsets[index] = static_cast<uint32_t>(offset);

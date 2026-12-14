@@ -1,6 +1,7 @@
 #include "SdCardFont.h"
 
 #include <HalStorage.h>
+#include <HeapInventory.h>
 #include <Logging.h>
 #include <OomSafeNet.h>
 #include <Utf8.h>
@@ -1425,6 +1426,7 @@ uint32_t SdCardFont::acquireAdvanceScratch() {
   if (buffer == nullptr) return 0;
   advanceScratch_ = buffer;
   advanceScratchCapacity_ = codepoints;
+  HeapInventory::setAdvanceBytes(codepoints);
   LOG_INF("SDCF", "advance buffer=%u allocs=1 maxAlloc=%u", static_cast<unsigned>(bytes),
           static_cast<unsigned>(maxBlock));
   return advanceScratchCapacity_;

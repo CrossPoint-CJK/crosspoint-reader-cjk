@@ -254,6 +254,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     LOG_ERR("PGE", "OOM: Page");
     return nullptr;
   }
+  HeapInventory::addPage();
 
   uint16_t count;
   serialization::readPod(file, count);
