@@ -540,3 +540,10 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - 9a1295fd：删掉固定 4 KiB 门禁 `PREWARM_MIN_HEAP_BYTES`，改为按页字形数算实际需求 `need = cpCount*12 + 128`（mappings 8 B/项 + readOrder 4 B/项）。实测 prewarm 峰值单次 ≈1.1 KB mappings / ≈1.5 KB merge，没有任何一处真需要 4 KB。
 - 真机 `pw2`：`abort=0`，`prewarm_fail` 20，失败全部变成"真实不够"：`need=1340..1700 maxAlloc=628..1268`（此前是 need=4096 vs maxAlloc 1140~3188，几乎必挂）。渲染 18/24，中位 4419ms，`MinFree 220 / MaxAlloc_min 276`。
 - 仍未解决：`maxAlloc` 常在 0.6~1.3 KB，prewarm 需要 ~1.4 KB，差额约 300~700 B；`MaxAlloc_min` 只有 276 B 时仍会 abort（本轮未出现）。
+
+## prewarm 分块（2026-12-14，master，gate 6/6）
+
+- 393e19bc + d1e09a88：`SmallChunkArray<T,512>`（512 B 块、随机访问迭代器、`std::sort` 可用）；`prewarmStyle` 的 `mappings`/`readOrder` 改用它，删掉 18 处手动 `delete[]`，头寸 `need` 从 4 KiB 固定门禁 → 计算值 → 真实 `512+64=576`。
+- 真机 `pw3`：`prewarm_fail` 20 → **9**（分块生效），但 `abort=1`、`OOM_reclaim=3319`、`renders=10/24`、`MinFree 172 / MaxAlloc_min 84`。崩点：`request=315 maxAlloc=4 free=404`，堆已见底。
+- 未接：`mergeIntoAdvanceTable` 的 1.5 KB 扁平临时数组流式重写（失败时静默放弃合并，需补）；主机缺 prewarm 逐项对拍。
+- 结论：分块把 prewarm 的入口门槛降下来了，但**每页总需求未降**，跑长段后堆仍然见底（404 B）。下一步不是继续降单次请求，而是降每页总峰值。
