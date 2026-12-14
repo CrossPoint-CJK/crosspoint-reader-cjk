@@ -13,4 +13,12 @@ void mark(const char* label);
 // heap info API actually provides.
 void summaryIfLow();
 
+// Per-page peak trace: stage() logs the current heap under a stage name and folds the
+// running low-water mark; noteRequest() (called from the global allocator) keeps the
+// largest single request seen in this page. endPage() emits the one summary line.
+void resetPage(unsigned page);
+void stage(const char* name);
+void noteRequest(size_t bytes);
+void endPage();
+
 }  // namespace HeapTrace
