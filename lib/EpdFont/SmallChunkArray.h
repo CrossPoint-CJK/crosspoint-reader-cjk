@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 
 // A small random-access array served from fixed-size blocks. The prewarm working arrays
@@ -25,6 +26,75 @@ class SmallChunkArray {
   // Grows the array to `count` elements (zero-initialised new slots). Returns false when a
   // block could not be obtained; the already-added elements stay valid.
   bool resize(const std::size_t count);
+
+  // Random-access iterator so std::sort (and friends) work on a block-chained array
+  // unchanged: elements inside a block are contiguous, so dereferencing resolves through
+  // the block table by index.
+  template <bool kConst>
+  class Iterator {
+   public:
+    using iterator_category = std::random_access_iterator_tag;
+    using value_type = T;
+    using difference_type = std::ptrdiff_t;
+    using pointer = std::conditional_t<kConst, const T*, T*>;
+    using reference = std::conditional_t<kConst, const T&, T&>;
+    using Owner = std::conditional_t<kConst, const SmallChunkArray, SmallChunkArray>;
+
+    Iterator(Owner* owner, std::size_t index) : owner_(owner), index_(index) {}
+    reference operator*() const { return (*owner_)[index_]; }
+    pointer operator->() const { return &(*owner_)[index_]; }
+    reference operator[](const difference_type n) const { return (*owner_)[static_cast<std::size_t>(index_ + n)]; }
+    Iterator& operator++() {
+      ++index_;
+      return *this;
+    }
+    Iterator operator++(int) {
+      Iterator copy = *this;
+      ++index_;
+      return copy;
+    }
+    Iterator& operator--() {
+      --index_;
+      return *this;
+    }
+    Iterator operator--(int) {
+      Iterator copy = *this;
+      --index_;
+      return copy;
+    }
+    Iterator& operator+=(const difference_type n) {
+      index_ += static_cast<std::size_t>(n);
+      return *this;
+    }
+    Iterator& operator-=(const difference_type n) {
+      index_ -= static_cast<std::size_t>(n);
+      return *this;
+    }
+    Iterator operator+(const difference_type n) const { return Iterator(owner_, index_ + n); }
+    Iterator operator-(const difference_type n) const { return Iterator(owner_, index_ - n); }
+    difference_type operator-(const Iterator& other) const {
+      return static_cast<difference_type>(index_) - static_cast<difference_type>(other.index_);
+    }
+    bool operator==(const Iterator& other) const { return index_ == other.index_; }
+    bool operator!=(const Iterator& other) const { return index_ != other.index_; }
+    bool operator<(const Iterator& other) const { return index_ < other.index_; }
+    bool operator>(const Iterator& other) const { return index_ > other.index_; }
+    bool operator<=(const Iterator& other) const { return index_ <= other.index_; }
+    bool operator>=(const Iterator& other) const { return index_ >= other.index_; }
+    std::size_t index() const { return index_; }
+
+   private:
+    Owner* owner_;
+    std::size_t index_;
+  };
+
+  using iterator = Iterator<false>;
+  using const_iterator = Iterator<true>;
+
+  iterator begin() { return iterator(this, 0); }
+  iterator end() { return iterator(this, size_); }
+  const_iterator begin() const { return const_iterator(this, 0); }
+  const_iterator end() const { return const_iterator(this, size_); }
 
   std::size_t size() const { return size_; }
   std::size_t blockCount() const { return blockCount_; }
