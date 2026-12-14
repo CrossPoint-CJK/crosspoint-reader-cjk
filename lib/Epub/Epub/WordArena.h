@@ -19,11 +19,6 @@ class WordArena {
   // 48 blocks cap the arena at 96 KiB, well above any section, and let view() resolve a
   // block in constant time instead of walking the chain for every word on the hot path.
   static constexpr size_t kMaxBlocks = 48;
-  // One section may not exceed this much layout text. When the arena reaches the budget the
-  // section has to end and the remaining markup becomes the next section; letting it grow to
-  // the heap limit is what pushed free memory down to a few KB mid-page.
-  static constexpr size_t kSectionBudgetBytes = 24 * 1024;
-  static constexpr size_t kSectionBudgetBlocks = kSectionBudgetBytes / kBlockBytes;
   // Offset encoding: block index in the high 16 bits, byte offset inside the block in
   // the low 16. Blocks are 4 KiB, so the low half always fits.
   static constexpr uint32_t kBlockShift = 16;
@@ -52,7 +47,6 @@ class WordArena {
   size_t blockCount() const;
 
   // True once the section budget is used up: callers must end the section, not keep going.
-  bool isAtCapacity() const { return blockCount_ >= kSectionBudgetBlocks; }
 
   void clear();
 
