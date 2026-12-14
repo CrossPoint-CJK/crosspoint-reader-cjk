@@ -5,6 +5,8 @@
 
 #include <cstdlib>
 
+#include "HeapInventory.h"
+
 namespace OomSafeNet {
 namespace {
 
@@ -137,6 +139,8 @@ void* allocate(const std::size_t bytes) {
   if (void* memory = allocator.allocate(bytes)) return memory;
   ++events_;
   reportOnce("allocation failed", bytes);
+  HeapInventory::logIfLowHeap(heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                              heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   // Tier2 is repeatable but must not spin: stop as soon as a source makes no progress.
   const std::size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   if (depth == 0) reclaimAll();

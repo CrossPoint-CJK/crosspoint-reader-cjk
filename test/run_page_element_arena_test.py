@@ -16,11 +16,13 @@ INCLUDES = [
     ROOT / "lib" / "EpdFont",
     ROOT / "lib" / "GfxRenderer",
     ROOT / "lib" / "Utf8",
+    ROOT / "lib" / "hal",
     ROOT / "lib",
 ]
 SOURCES = [
     TEST_DIR / "ArenaTest.cpp",
     ROOT / "lib" / "Epub" / "Epub" / "PageElementArena.cpp",
+    ROOT / "lib" / "hal" / "HeapInventory.cpp",
 ]
 
 
