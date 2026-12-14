@@ -281,6 +281,11 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     }
   }
 
+  {
+    std::size_t resident = sizeof(Page);
+    for (const PageElement* element : page->elements) resident += element->residentBytes();
+    HeapInventory::addPageBytes(resident);
+  }
   LOG_DBG("PGE", "elements=%u blocks=%u allocs=%u maxblock=%u", static_cast<unsigned>(page->elements.size()),
           static_cast<unsigned>(page->elementArena.blockCount()),
           static_cast<unsigned>(page->elementArena.blockCount() + 1),

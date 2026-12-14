@@ -43,6 +43,8 @@ class PageElement {
     return !cancellation || !cancellation->requested();
   }
   virtual PageElementTag getTag() const = 0;  // Add type identification
+  // Heap bytes this element and its payload hold, for the heap inventory.
+  virtual size_t residentBytes() const { return sizeof(*this); }
 };
 
 // a line from a block element
@@ -61,6 +63,7 @@ class PageLine final : public PageElement {
   bool collectCodepoints(uint32_t* out, size_t max, size_t& count,
                          const PageRenderCancellation* cancellation = nullptr) const override;
   PageElementTag getTag() const override { return TAG_PageLine; }
+  size_t residentBytes() const override { return sizeof(*this) + (block ? block->residentBytes() : 0); }
   static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
 };
 
@@ -76,6 +79,7 @@ class PageImage final : public PageElement {
   void renderPlaceholder(GfxRenderer& renderer, int xOffset, int yOffset) const;
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageImage; }
+  size_t residentBytes() const override { return sizeof(*this); }
   static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
   ImageBlock& getImageBlock() { return *imageBlock; }
   const ImageBlock& getImageBlock() const { return *imageBlock; }
@@ -111,6 +115,9 @@ class Page {
     for (PageElement* element : elements) {
       element->~PageElement();
     }
+    std::size_t resident = sizeof(Page);
+    for (const PageElement* element : elements) resident += element->residentBytes();
+    HeapInventory::removePageBytes(resident);
     HeapInventory::removePage();
   }
   Page(const Page&) = delete;
