@@ -534,3 +534,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `7a3f9f24`：撤销 24 KiB word-arena 分节预算（前提是假计数器，且会让增量构建失败）。
 - `a4547b9b`：`EpubReaderActivity` 的构建失败路径原先在 `FrameBufferLoan` 存活期间调用 `showBuildError()`（`clearScreen` + `drawPopup`），真机表现为 `Store access fault` panic。现把 loan 收窄到 `buildSomeMore` 调用本身，失败分支先释放 loan 再画错误弹窗。
 - 真机 `loanfix`：`abort=0`，Guru 0，渲染 20/24，中位 4721ms；`loanfix2` 仍出现 1 次内存 abort（`MinFree 640 / MaxAlloc_min 1140`）。目前多轮里约 5/7 无 abort，尚未稳定 24/24。
+
+## prewarm 头寸门禁（2026-12-14，master `b89da39b`，gate 6/6）
+
+- 9a1295fd：删掉固定 4 KiB 门禁 `PREWARM_MIN_HEAP_BYTES`，改为按页字形数算实际需求 `need = cpCount*12 + 128`（mappings 8 B/项 + readOrder 4 B/项）。实测 prewarm 峰值单次 ≈1.1 KB mappings / ≈1.5 KB merge，没有任何一处真需要 4 KB。
+- 真机 `pw2`：`abort=0`，`prewarm_fail` 20，失败全部变成"真实不够"：`need=1340..1700 maxAlloc=628..1268`（此前是 need=4096 vs maxAlloc 1140~3188，几乎必挂）。渲染 18/24，中位 4419ms，`MinFree 220 / MaxAlloc_min 276`。
+- 仍未解决：`maxAlloc` 常在 0.6~1.3 KB，prewarm 需要 ~1.4 KB，差额约 300~700 B；`MaxAlloc_min` 只有 276 B 时仍会 abort（本轮未出现）。
