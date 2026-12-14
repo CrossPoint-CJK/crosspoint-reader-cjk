@@ -12,11 +12,21 @@ bool summaryReported = false;
 }  // namespace
 
 void mark(const char* label) {
-  LOG_INF("HEAP", "%s free=%u max=%u", label, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
-          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+#ifdef ENABLE_SERIAL_LOG
+  // Block counts separate "one big chunk" from "hundreds of small chunks" without a
+  // per-block walk (the public API exposes counts, not a histogram).
+  multi_heap_info_t info{};
+  heap_caps_get_info(&info, MALLOC_CAP_8BIT);
+  LOG_INF("HEAP", "%s free=%u max=%u alloc_blocks=%u free_blocks=%u", label,
+          static_cast<unsigned>(info.total_free_bytes), static_cast<unsigned>(info.largest_free_block),
+          static_cast<unsigned>(info.allocated_blocks), static_cast<unsigned>(info.free_blocks));
+#else
+  (void)label;
+#endif
 }
 
 void summaryIfLow() {
+#ifdef ENABLE_SERIAL_LOG
   const size_t freeBytes = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   if (freeBytes >= kLowHeapBytes) {
     summaryReported = false;
@@ -31,6 +41,10 @@ void summaryIfLow() {
   LOG_ERR("HEAP", "low free=%u max=%u minEver=%u total=%u", static_cast<unsigned>(freeBytes),
           static_cast<unsigned>(largest), static_cast<unsigned>(minEver),
           static_cast<unsigned>(heap_caps_get_total_size(MALLOC_CAP_8BIT)));
+#else
+  (void)freeBytes;
+  (void)summaryReported;
+#endif
 }
 
 }  // namespace HeapTrace
