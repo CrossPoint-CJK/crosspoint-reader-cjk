@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = r'''
 #include <OomSafeNet.h>
+#include <esp_heap_caps.h>
 
 #include <cassert>
 #include <cstddef>
@@ -27,6 +28,7 @@ void* fakeAllocate(const std::size_t bytes) {
   const std::size_t total = bytes + sizeof(Header);
   if (total > budget) return nullptr;
   budget -= total;
+  hostFreeHeap() = budget;
   auto* header = static_cast<Header*>(std::malloc(total));
   header->size = bytes;
   return header + 1;
@@ -36,6 +38,7 @@ void fakeFree(void* pointer) {
   if (pointer == nullptr) return;
   auto* header = static_cast<Header*>(pointer) - 1;
   budget += header->size + sizeof(Header);
+  hostFreeHeap() = budget;
   std::free(header);
 }
 
@@ -43,12 +46,19 @@ int glyphReclaims = 0;
 void reclaimGlyphs() {
   ++glyphReclaims;
   budget += 2000;  // stand-in for the bytes a cache release hands back
+  hostFreeHeap() = budget;
 }
 
 int scratchReclaims = 0;
 void reclaimScratch() {
   ++scratchReclaims;
   budget += 500;
+  hostFreeHeap() = budget;
+}
+
+int stalledReclaims = 0;
+void reclaimNothing() {
+  ++stalledReclaims;  // a source that frees nothing must stop the pass
 }
 
 }  // namespace
@@ -61,6 +71,7 @@ int main() {
 
   // 1. Failure -> tier2 reclaim -> retry succeeds.
   budget = 16;
+  hostFreeHeap() = budget;
   glyphReclaims = 0;
   scratchReclaims = 0;
   void* memory = OomSafeNet::allocate(64);
@@ -70,6 +81,7 @@ int main() {
 
   // 2. A deep critical section must not reclaim at all.
   budget = 8;
+  hostFreeHeap() = budget;
   glyphReclaims = 0;
   {
     OomSafeNet::CriticalSection outer;
@@ -80,10 +92,26 @@ int main() {
   }
   assert(OomSafeNet::criticalDepth() == 0);
 
+  // 2b. A source that frees nothing stops the pass: later sources never run.
+  budget = 0;
+  hostFreeHeap() = budget;
+  hostFreeHeap() = 0;
+  glyphReclaims = 0;
+  scratchReclaims = 0;
+  assert(OomSafeNet::addReclaimSource("stalled", reclaimNothing));
+  // glyphs frees 2000 B (progress), scratch frees 500 B (< 512 B threshold) -> the
+  // pass stops there, so the stalled source never runs.
+  assert(OomSafeNet::reclaimAll() == 2);
+  assert(glyphReclaims == 1);
+  assert(scratchReclaims == 1);
+  assert(stalledReclaims == 0);
+
   // 3. Tier2 is repeatable; the reservation is released exactly once.
   budget = 8192;
+  hostFreeHeap() = budget;
   assert(OomSafeNet::reserve(4096));
   budget = 8;
+  hostFreeHeap() = budget;
   glyphReclaims = 0;
   memory = OomSafeNet::allocate(64);          // tier2 frees enough on its own
   assert(memory != nullptr);
@@ -100,6 +128,7 @@ int main() {
   // 4. Relief that is too small: tier2 runs once, tier1 is spent, so the request
   //    fails and returns null for the caller to terminate.
   budget = 0;
+  hostFreeHeap() = budget;
   glyphReclaims = 0;
   scratchReclaims = 0;
   assert(OomSafeNet::allocate(4096) == nullptr);
@@ -108,6 +137,7 @@ int main() {
 
   // 5. Healthy heap keeps working without touching any cache.
   budget = 4096;
+  hostFreeHeap() = budget;
   glyphReclaims = 0;
   memory = OomSafeNet::allocate(64);
   assert(memory != nullptr);
