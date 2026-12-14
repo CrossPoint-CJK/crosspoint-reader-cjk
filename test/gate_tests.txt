@@ -45,6 +45,7 @@ run_reader_build_wait_policy_test.py
 run_reader_indexing_popup_wait_test.py
 run_reader_line_spacing_test.py
 run_sd_font_coverage_index_test.py
+run_serial_frame_framing_test.py
 run_sd_font_local_metrics_stream_test.py
 run_sd_font_overflow_metric_reuse_test.py
 run_sd_font_overflow_wrapped_lookup_test.py
@@ -61,6 +62,7 @@ run_text_settings_filtered_language_build_test.py
 run_text_spacing_contract_test.py
 run_text_spacing_test.py
 run_token_capacity_guard_test.py
+run_tls_headroom_gate_test.py
 run_web_navigation_test.py
 run_webserver_low_memory_test.py
 run_wifi_api_streaming_test.py

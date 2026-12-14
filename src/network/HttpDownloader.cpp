@@ -8,6 +8,7 @@
 #include <functional>
 #include <string>
 
+#include "NetHeadroom.h"
 #include "util/TaskWatchdog.h"
 
 #if defined(FREEINK_NET_WOLFSSL)
@@ -78,8 +79,26 @@ void addBasicAuthorization(freeink::SecureHttpClient& http, const std::string& u
   http.addHeader("Authorization", std::string("Basic ") + encoded.c_str());
 }
 
+NetHeadroom readNetHeadroom() {
+  return {static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+          static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))};
+}
+
+// Hard floor before starting TLS. Below it the handshake either fails with
+// -125 MEMORY_E or aborts in std::bad_alloc; failing here keeps the heap for the
+// caller's clean error path and never allocates a body buffer.
+bool ensureTlsHeadroom() {
+  const NetHeadroom headroom = readNetHeadroom();
+  if (tlsHeadroomSufficient(headroom)) return true;
+  LOG_ERR("NET", "tls headroom insufficient free=%u max=%u (need free>=%u max>=%u)", headroom.freeBytes,
+          headroom.maxAllocBytes, static_cast<unsigned>(NET_TLS_MIN_FREE_BYTES),
+          static_cast<unsigned>(NET_TLS_MIN_MAX_ALLOC_BYTES));
+  return false;
+}
+
 HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std::string& username,
                                          const std::string& password, Sink& sink) {
+  if (!ensureTlsHeadroom()) return HttpDownloader::HTTP_ERROR;
   if (shouldUseTls12(startUrl) && sink.maxBytes != 0) {
     constexpr size_t RANGE_BYTES = 32 * 1024;
     size_t expectedTotal = 0;
@@ -221,6 +240,7 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
 // large/slow files and surfaces a short read directly.
 HttpDownloader::DownloadError runGet(const std::string& url, const std::string& username, const std::string& password,
                                      Sink& sink) {
+  if (url.rfind("https://", 0) == 0 && !ensureTlsHeadroom()) return HttpDownloader::HTTP_ERROR;
   esp_http_client_config_t config = {};
   config.url = url.c_str();
   config.buffer_size = HTTP_RX_BUF;
@@ -350,6 +370,16 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 }
 }  // namespace
 
+void HttpDownloader::logHeapPoint(const char* phase) {
+#if defined(ENABLE_SERIAL_LOG)
+  const NetHeadroom headroom = readNetHeadroom();
+  LOG_INF("HEAP", "%s free=%u max=%u maxAlloc=%u", phase, headroom.freeBytes, headroom.maxAllocBytes,
+          static_cast<unsigned>(ESP.getMaxAllocHeap()));
+#else
+  (void)phase;
+#endif
+}
+
 bool HttpDownloader::fetchUrl(const std::string& url, Stream& outContent, const std::string& username,
                               const std::string& password) {
   LOG_DBG("HTTP", "Fetching: %s", url.c_str());
@@ -381,7 +411,8 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
                                                              ProgressCallback progress, bool* cancelFlag,
                                                              const std::string& username, const std::string& password,
-                                                             CancelCallback cancel, const size_t maxBytes) {
+                                                             CancelCallback cancel, const size_t maxBytes,
+                                                             const char* heapPhase) {
   LOG_DBG("HTTP", "Downloading: %s -> %s", url.c_str(), destPath.c_str());
 
   if (Storage.exists(destPath.c_str()) && !Storage.remove(destPath.c_str())) {
@@ -399,7 +430,18 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   sink.cancel = std::move(cancel);
   sink.cancelFlag = cancelFlag;
   sink.maxBytes = maxBytes;
-  sink.write = [&file](const uint8_t* data, size_t len) { return file.write(data, len) == len; };
+  bool firstBodyLogged = heapPhase == nullptr;
+  sink.write = [&file, &firstBodyLogged, heapPhase](const uint8_t* data, size_t len) {
+    if (!firstBodyLogged && len > 0) {
+      firstBodyLogged = true;  // the phase name is a literal owned by the caller
+#if defined(ENABLE_SERIAL_LOG)
+      const NetHeadroom headroom = readNetHeadroom();
+      LOG_INF("HEAP", "%s-first-body free=%u max=%u maxAlloc=%u", heapPhase, headroom.freeBytes, headroom.maxAllocBytes,
+              static_cast<unsigned>(ESP.getMaxAllocHeap()));
+#endif
+    }
+    return file.write(data, len) == len;
+  };
 
   const DownloadError result = runGetSecure(url, username, password, sink);
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would

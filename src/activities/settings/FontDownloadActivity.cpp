@@ -244,6 +244,7 @@ void FontDownloadActivity::onEnter() {
     LOG_DBG("FONT", "Heap before WiFi startup: free=%d max=%d", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   }
 
+  HttpDownloader::logHeapPoint("fd-before-sta");
   if (!WiFi.mode(WIFI_STA)) {
     LOG_ERR("FONT", "Failed to initialize WiFi for font manager");
     errorMessage_ = tr(STR_WIFI_CONN_FAILED);
@@ -705,9 +706,10 @@ bool FontDownloadActivity::downloadManifestToFile(const std::string& url, const 
       if (cancelRequested_) return false;
       continue;
     }
+    HttpDownloader::logHeapPoint("fd-before-tls");
     const auto result = HttpDownloader::downloadToFile(
         url.c_str(), path, [this](size_t, size_t) { pollDownloadCancellation(); }, &cancelRequested_, "", "",
-        [this] { return pollDownloadCancellation(); }, MAX_MANIFEST_BYTES);
+        [this] { return pollDownloadCancellation(); }, MAX_MANIFEST_BYTES, "fd");
     endNetworkTransfer();
     if (result == HttpDownloader::ABORTED || cancelRequested_) {
       Storage.remove(path);
@@ -1003,12 +1005,14 @@ void FontDownloadActivity::beginNetworkTransfer(int activeFamilyIndex) {
   lowMemoryDownload_ = true;
   lastProgressPercent_ = -1;
 
+  HttpDownloader::logHeapPoint("fd-begin");
   LOG_DBG("FONT", "Heap before font cache release: free=%d max=%d", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   FontManager::getInstance().releaseGlyphCaches();
   sdFontSystem.releaseResidentFonts(renderer);
   if (auto* cache = renderer.getFontCacheManager()) {
     cache->clearCache();
   }
+  HttpDownloader::logHeapPoint("fd-after-release");
   LOG_DBG("FONT", "Heap before network transfer: free=%d max=%d", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 
   // For font-file transfers (not the manifest fetch) release the parsed family
@@ -1042,6 +1046,7 @@ bool FontDownloadActivity::endNetworkTransfer() {
     }
     LOG_DBG("FONT", "Manifest restored: free=%d max=%d", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   }
+  HttpDownloader::logHeapPoint("fd-done");
   if (WiFi.getMode() == WIFI_MODE_NULL) {
     RenderLock lock(*this);
     sdFontSystem.ensureLoaded(renderer);
@@ -1081,6 +1086,7 @@ void FontDownloadActivity::refreshFamilyState(ManifestFamily& family) {
 
 bool FontDownloadActivity::ensureWifiConnectedForTransfer() {
   if (WiFi.status() == WL_CONNECTED) return true;
+  HttpDownloader::logHeapPoint("fd-before-sta");
   if (!WiFi.mode(WIFI_STA)) return false;
   wifiStarted_ = true;
   if (!reconnectSsid_.empty()) {
@@ -1381,10 +1387,11 @@ void FontDownloadActivity::downloadPreview(int familyIndex, int fileIndex) {
     requestUpdateAndWait();
     return;
   }
+  HttpDownloader::logHeapPoint("fd-before-tls");
   const auto result = HttpDownloader::downloadToFile(
       *file.baseUrl + fileName, PREVIEW_NEXT_PATH,
       [this](size_t downloaded, size_t total) { updateDownloadProgress(downloaded, total); }, &cancelRequested_, "", "",
-      [this] { return pollDownloadCancellation(); }, file.size);
+      [this] { return pollDownloadCancellation(); }, file.size, "fd");
   if (!endNetworkTransfer()) {
     failPreview(tr(STR_FONT_LIST_READ_FAILED), false);
     requestUpdateAndWait();
@@ -1714,9 +1721,10 @@ void FontDownloadActivity::downloadFamily(int familyIndex, int fileIndex, const 
         failTransaction(tr(STR_WIFI_CONN_FAILED), cancelRequested_);
         return;
       }
+      HttpDownloader::logHeapPoint("fd-before-tls");
       auto result = HttpDownloader::downloadToFile(
           url, partPath.c_str(), [this](size_t downloaded, size_t total) { updateDownloadProgress(downloaded, total); },
-          &cancelRequested_, "", "", [this] { return pollDownloadCancellation(); }, file.size);
+          &cancelRequested_, "", "", [this] { return pollDownloadCancellation(); }, file.size, "fd");
       if (!endNetworkTransfer()) {
         RenderLock lock(*this);
         lowMemoryDownload_ = false;
