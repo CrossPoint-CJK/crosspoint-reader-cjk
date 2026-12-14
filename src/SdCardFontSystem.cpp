@@ -211,6 +211,29 @@ void SdCardFontSystem::endPreview(GfxRenderer& renderer, const bool restoreConfi
   if (restoreConfiguredFonts) ensureLoaded(renderer);
 }
 
+void SdCardFontSystem::releaseUiFacesForReading(GfxRenderer& renderer) {
+  if (loadedUiFamilyName_.empty()) return;
+  // Detach the fallbacks first: a freed face must never stay reachable from the renderer.
+  renderer.setFallbackFont(UI_12_FONT_ID, 0);
+  renderer.setFallbackFont(UI_10_FONT_ID, 0);
+  const bool freed12 = manager_.unloadExtraSize(renderer, 12);
+  const bool freed10 = manager_.unloadExtraSize(renderer, 10);
+  if (freed12 || freed10) {
+    HeapTrace::mark("sdfs-ui-faces-released");
+    LOG_DBG("SDFS", "Released UI faces for reading (12pt=%d 10pt=%d)", freed12, freed10);
+  }
+}
+
+void SdCardFontSystem::restoreUiFaces(GfxRenderer& renderer) {
+  if (loadedUiFamilyName_.empty()) return;
+  const SdCardFontFamilyInfo* family = registry_.findFamily(loadedUiFamilyName_);
+  if (family == nullptr) return;
+  if (!setupUiFallbacks(renderer, *family)) {
+    LOG_ERR("SDFS", "ui-face lazy reload failed pt=%u", 12u);
+  }
+  HeapTrace::mark("sdfs-ui-faces-restored");
+}
+
 bool SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer, const SdCardFontFamilyInfo& family) {
   bool loadedAny = false;
   int nearestLoadedFontId = 0;
