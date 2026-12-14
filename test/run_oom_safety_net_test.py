@@ -164,6 +164,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-Itest/support/host_stubs",
             str(source),
             str(ROOT / "lib/hal" / "OomSafeNet.cpp"),
+            str(ROOT / "lib/hal" / "HeapInventory.cpp"),
             "-o",
             str(binary),
         ],

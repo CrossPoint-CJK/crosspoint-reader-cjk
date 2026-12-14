@@ -18,3 +18,5 @@ inline size_t& hostFreeHeap() {
 
 inline size_t heap_caps_get_largest_free_block(int) { return hostLargestFreeBlock(); }
 inline size_t heap_caps_get_free_size(int) { return hostFreeHeap(); }
+
+inline size_t heap_caps_get_total_size(int) { return 1u << 20; }

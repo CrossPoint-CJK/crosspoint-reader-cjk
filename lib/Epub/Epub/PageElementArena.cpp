@@ -1,5 +1,7 @@
 #include "PageElementArena.h"
 
+#include <HeapInventory.h>
+
 #include <new>
 
 namespace {
@@ -16,6 +18,7 @@ PageElementArena::~PageElementArena() {
     Block* next = block->next;
     delete[] block->storage;
     delete block;
+    HeapInventory::removeArenaBlock();
     block = next;
   }
 }
@@ -30,6 +33,7 @@ bool PageElementArena::addBlock() {
   }
   block->used = 0;
   ++blockCount_;
+  HeapInventory::addArenaBlock();
   if (head_ == nullptr) {
     head_ = block;
   } else {
