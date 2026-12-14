@@ -80,6 +80,7 @@ uint32_t WordArena::encode(const size_t blockIndex, const size_t within) {
 bool WordArena::append(const std::string_view word, uint32_t& outOffset) {
   const size_t needed = word.size() + 1;   // word plus its NUL
   if (needed > kBlockBytes) return false;  // never ask for more than one block
+  if (isAtCapacity() && (current_ == nullptr || current_->used + needed > kBlockBytes)) return false;
   if (current_ == nullptr || current_->used + needed > kBlockBytes) {
     // A word never straddles blocks: the tail of this block is simply unused.
     if (!addBlock()) return false;
@@ -98,6 +99,7 @@ bool WordArena::canAppend(const size_t bytes) const {
   const size_t needed = bytes + 1;  // characters plus the NUL
   if (needed > kBlockBytes) return false;
   if (current_ != nullptr && current_->used + needed <= kBlockBytes) return true;
+  if (isAtCapacity()) return false;
   if (blockCount_ >= kMaxBlocks) return false;
   // A new block costs one Block header plus its bytes; ask the heap before promising it.
   return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= kBlockBytes + 64;
