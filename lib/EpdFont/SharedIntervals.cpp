@@ -62,6 +62,22 @@ const void* acquire(const Kind kind, const uint32_t count, const void* src, cons
   return bytes;
 }
 
+const void* adopt(const Kind kind, const uint32_t count, void* owned, const std::size_t entryBytes) {
+  if (owned == nullptr || count == 0 || entryBytes == 0) return nullptr;
+  if (Slot* existing = findMatching(kind, count, entryBytes, owned)) {
+    ++existing->ref;
+    return existing->bytes;  // caller still owns `owned` and frees it
+  }
+  Slot* slot = findFree();
+  if (slot == nullptr) return nullptr;  // caller keeps `owned`
+  slot->bytes = static_cast<uint8_t*>(owned);
+  slot->count = count;
+  slot->ref = 1;
+  slot->kind = static_cast<uint8_t>(kind);
+  slot->entryBytes = static_cast<uint8_t>(entryBytes);
+  return slot->bytes;
+}
+
 void release(const void* table) {
   if (table == nullptr) return;
   Slot* slot = findPointer(table);

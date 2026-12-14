@@ -837,8 +837,12 @@ bool SdCardFont::load(const char* path) {
         staging[j] = {static_cast<uint16_t>(iv.first), static_cast<uint16_t>(iv.last),
                       static_cast<uint16_t>(iv.offset)};
       }
-      const void* sharedBmp = SharedIntervals::acquire(SharedIntervals::Kind::Bmp, s.header.intervalCount,
-                                                       staging.get(), sizeof(PerStyle::BmpInterval16));
+      // Hand the filled buffer straight to the pool: no copy unless an identical table is
+      // already shared, in which case the pool returns its copy and we free ours.
+      PerStyle::BmpInterval16* ownedBmp = staging.release();
+      const void* sharedBmp = SharedIntervals::adopt(SharedIntervals::Kind::Bmp, s.header.intervalCount, ownedBmp,
+                                                     sizeof(PerStyle::BmpInterval16));
+      if (sharedBmp != ownedBmp) delete[] ownedBmp;
       s.bmpIntervals = const_cast<PerStyle::BmpInterval16*>(static_cast<const PerStyle::BmpInterval16*>(sharedBmp));
       if (!s.bmpIntervals) {
         LOG_ERR("SDCF", "Failed to share compact intervals for style %u", i);
@@ -859,8 +863,10 @@ bool SdCardFont::load(const char* path) {
         freeAll();
         return false;
       }
-      const void* sharedFull = SharedIntervals::acquire(SharedIntervals::Kind::Full, s.header.intervalCount,
-                                                        staging.get(), sizeof(EpdUnicodeInterval));
+      EpdUnicodeInterval* ownedFull = staging.release();
+      const void* sharedFull = SharedIntervals::adopt(SharedIntervals::Kind::Full, s.header.intervalCount, ownedFull,
+                                                      sizeof(EpdUnicodeInterval));
+      if (sharedFull != ownedFull) delete[] ownedFull;
       s.fullIntervals = const_cast<EpdUnicodeInterval*>(static_cast<const EpdUnicodeInterval*>(sharedFull));
       if (!s.fullIntervals) {
         LOG_ERR("SDCF", "Failed to share %u intervals for style %u", s.header.intervalCount, i);
