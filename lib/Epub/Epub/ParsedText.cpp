@@ -312,9 +312,17 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
     wordNoSpaceBefore.reserve(newCapacity);
     wordIsFocusSuffix.reserve(newCapacity);
   }
+  // Probe first: append() would otherwise take a block on every word and fail on the ones
+  // that do not fit, and each failure would run the allocator's reclaim path.
+  // The arena drop is a refused growth like any other, so it is reported through the same
+  // counter the admission diagnostics use.
+  if (!wordArena.canAppend(word.size())) {
+    ++tokenCapacityDrops_;
+    return;
+  }
   uint32_t offset = 0;
   if (!wordArena.append(word, offset)) {
-    ++wordArenaDrops_;
+    ++tokenCapacityDrops_;
     return;
   }
   wordOffsets.push_back(offset);

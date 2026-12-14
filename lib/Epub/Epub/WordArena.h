@@ -12,10 +12,13 @@
 // ever larger than one block.
 class WordArena {
  public:
-  static constexpr size_t kBlockBytes = 4096;
-  // 32 blocks cap the arena at 128 KiB, well above any section, and let view() resolve a
+  // 2 KiB, not 4: on this device the largest free block sits around 3.1 KiB while several
+  // KB are free in total, so a 4 KiB block request fails and every failure runs the
+  // allocator's reclaim path (10k+ reclaims per session). 2 KiB fits that window.
+  static constexpr size_t kBlockBytes = 2048;
+  // 48 blocks cap the arena at 96 KiB, well above any section, and let view() resolve a
   // block in constant time instead of walking the chain for every word on the hot path.
-  static constexpr size_t kMaxBlocks = 32;
+  static constexpr size_t kMaxBlocks = 48;
   // Offset encoding: block index in the high 16 bits, byte offset inside the block in
   // the low 16. Blocks are 4 KiB, so the low half always fits.
   static constexpr uint32_t kBlockShift = 16;
