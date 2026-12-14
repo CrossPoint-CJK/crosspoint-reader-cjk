@@ -18,6 +18,20 @@
 #include "parsers/ChapterHtmlSlimParser.h"
 
 namespace {
+
+// Incremental builds are the suspected source of the 52 KB drop while the menu is open.
+void BUILD_MARK(const char* phase, const int spineIndex, const int built) {
+#ifdef ENABLE_SERIAL_LOG
+  LOG_INF("BUILD", "%s sec=%d free=%u max=%u built=%d", phase, spineIndex,
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), built);
+#else
+  (void)phase;
+  (void)spineIndex;
+  (void)built;
+#endif
+}
+
 // v28: text decoration bits now include line-through in serialized wordStyles.
 // v29: TextBlock word data stored as one flat arena (offset table + NUL-terminated
 // text blob) instead of length-prefixed strings and per-field arrays.
@@ -476,11 +490,14 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
   // would otherwise turn one "small" chunk into a blocking rebuild of the whole watermark.
   const int startCount = builtPageCount_;
   int parseSteps = 0;
+  int lastCount = builtPageCount_;
+  BUILD_MARK("start", spineIndex, builtPageCount_);
   for (;;) {
     if (cancelFn && cancelFn()) {
       return BuildResult::Cancelled;
     }
     if (build_->parseComplete) {
+      BUILD_MARK("end", spineIndex, builtPageCount_);
       return finalizeBuild() ? BuildResult::Completed : BuildResult::Failed;
     }
     const auto status = build_->parser->parseStep(maxParseBytes);
@@ -500,15 +517,21 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
     if (cancelFn && cancelFn()) {
       return BuildResult::Cancelled;
     }
+    if (builtPageCount_ != lastCount) {
+      lastCount = builtPageCount_;
+      BUILD_MARK("page", spineIndex, builtPageCount_);
+    }
     // ParseStatus::More: yield once we've laid out the requested number of pages.
     if (maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) {
       build_->bytesConsumed = build_->parser->parseBytesConsumed();
+      BUILD_MARK("end", spineIndex, builtPageCount_);
       return BuildResult::Progressed;
     }
     // Background callers use a one-buffer budget so a sparse/oversized page cannot make the
     // cooperative build pump consume arbitrary parser and SD time before input is checked again.
     if (maxParseSteps > 0 && parseSteps >= maxParseSteps) {
       build_->bytesConsumed = build_->parser->parseBytesConsumed();
+      BUILD_MARK("end", spineIndex, builtPageCount_);
       return BuildResult::Progressed;
     }
   }
