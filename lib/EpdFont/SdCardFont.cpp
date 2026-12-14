@@ -1019,11 +1019,16 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
   // Prewarm allocates a glyph arena plus kern tables. Under a drained heap the storage
   // layer's own allocations can throw, which aborts a -fno-exceptions build, so refuse
   // up front: the caller falls back to per-glyph overflow rendering.
+  // Admission is sized from what prewarm actually allocates in one piece: the per-style
+  // mapping array (8 B/slot) plus the read-order array (4 B/slot) and a little slack. The
+  // old flat 4 KiB gate refused heaps that could satisfy this comfortably (maxAlloc
+  // 1.1-3.2 KiB with 2-7.8 KiB free), pushing every page onto the slow overflow path.
   const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-  if (maxBlock < PREWARM_MIN_HEAP_BYTES) {
-    LOG_ERR("PW", "fail reason=alloc need=%u maxAlloc=%u free=%u glyphs=%u",
-            static_cast<unsigned>(PREWARM_MIN_HEAP_BYTES), static_cast<unsigned>(maxBlock),
-            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(cpCount));
+  const size_t prewarmNeed = static_cast<size_t>(cpCount) * (sizeof(uint32_t) * 3) + 128;
+  if (maxBlock < prewarmNeed) {
+    LOG_ERR("PW", "fail reason=alloc need=%u maxAlloc=%u free=%u glyphs=%u", static_cast<unsigned>(prewarmNeed),
+            static_cast<unsigned>(maxBlock), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(cpCount));
     return PREWARM_FAILED;
   }
   if (cancellationRequested(isCancelled, cancellationContext)) {
