@@ -3,6 +3,7 @@
 #include <GfxRenderer.h>
 #include <HeapTrace.h>
 #include <Logging.h>
+#include <esp_heap_caps.h>
 
 #include <string>
 
@@ -30,6 +31,9 @@ constexpr UiFontSize kUiFontSizes[] = {
 };
 
 constexpr uint32_t kCjkProbes[] = {0x4E00, 0x3042, 0x30A2, 0xAC00};
+
+// Restoring the two UI faces costs ~16 KB; below this the reader would be starved again.
+constexpr size_t kUiFaceRestoreHeadroom = 40960;
 
 bool hasCjkCoverage(const GfxRenderer& renderer, int fontId) {
   const auto fontIt = renderer.getFontMap().find(fontId);
@@ -212,26 +216,41 @@ void SdCardFontSystem::endPreview(GfxRenderer& renderer, const bool restoreConfi
 }
 
 void SdCardFontSystem::releaseUiFacesForReading(GfxRenderer& renderer) {
-  if (loadedUiFamilyName_.empty()) return;
+  if (loadedUiFamilyName_.empty() || uiFacesReleasedForReading_) return;  // once per reader visit
   // Detach the fallbacks first: a freed face must never stay reachable from the renderer.
   renderer.setFallbackFont(UI_12_FONT_ID, 0);
   renderer.setFallbackFont(UI_10_FONT_ID, 0);
   const bool freed12 = manager_.unloadExtraSize(renderer, 12);
   const bool freed10 = manager_.unloadExtraSize(renderer, 10);
   if (freed12 || freed10) {
+    uiFacesReleasedForReading_ = true;
     HeapTrace::mark("sdfs-ui-faces-released");
-    LOG_DBG("SDFS", "Released UI faces for reading (12pt=%d 10pt=%d)", freed12, freed10);
+    LOG_INF("SDFS", "ui-face released free=%u 12pt=%d 10pt=%d",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), freed12, freed10);
   }
 }
 
 void SdCardFontSystem::restoreUiFaces(GfxRenderer& renderer) {
-  if (loadedUiFamilyName_.empty()) return;
+  if (loadedUiFamilyName_.empty() || !uiFacesReleasedForReading_) return;  // nothing to restore
+  // Restoring two 7.9 KB faces on a tight heap is how the reader ran out of headroom;
+  // wait for a roomier screen instead (the next non-reader transition calls again).
+  const size_t freeBytes = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  if (freeBytes < kUiFaceRestoreHeadroom) {
+    LOG_INF("SDFS", "ui-face restore deferred free=%u", static_cast<unsigned>(freeBytes));
+    return;
+  }
   const SdCardFontFamilyInfo* family = registry_.findFamily(loadedUiFamilyName_);
-  if (family == nullptr) return;
+  if (family == nullptr) {
+    uiFacesReleasedForReading_ = false;
+    return;
+  }
   if (!setupUiFallbacks(renderer, *family)) {
     LOG_ERR("SDFS", "ui-face lazy reload failed pt=%u", 12u);
+    return;
   }
+  uiFacesReleasedForReading_ = false;
   HeapTrace::mark("sdfs-ui-faces-restored");
+  LOG_INF("SDFS", "ui-face restored free=%u", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
 }
 
 bool SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer, const SdCardFontFamilyInfo& family) {
