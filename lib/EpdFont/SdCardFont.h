@@ -37,10 +37,8 @@ class SdCardFont {
   static constexpr uint8_t MAX_STYLES = 4;
   using CancellationCallback = bool (*)(const void*);
   static constexpr int PREWARM_FAILED = -1;
-  // Below this largest-free-block the prewarm path would hand the storage layer
-  // allocations it cannot satisfy; fail before touching it (the page then renders
-  // through the bounded overflow cache, which is the supported degradation).
-  static constexpr size_t PREWARM_MIN_HEAP_BYTES = 4 * 1024;
+  // Minimum heap block for prewarm is computed from the codepoint count (see prewarm):
+  // the mapping array plus the read-order array, not a flat 4 KiB guess.
   static constexpr int PREWARM_CANCELLED = -2;
 
   SdCardFont() = default;
