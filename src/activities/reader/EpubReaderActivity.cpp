@@ -1539,10 +1539,15 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       renderer.waitRefreshComplete();
       pagesUntilFullRefresh = 1;
     }
-    GfxRenderer::FrameBufferLoan loan(renderer);
-    const Section::BuildResult buildResult =
-        section->buildSomeMore(BUILD_PAGES_PER_CHUNK, FOREGROUND_BUILD_PARSE_STEPS_PER_TICK,
-                               FOREGROUND_BUILD_PARSE_BYTES_PER_TICK, [&lock] { return lock.isStale(); });
+    Section::BuildResult buildResult = Section::BuildResult::Failed;
+    {
+      // The loan is scoped to the build itself: the failure path below draws an error popup,
+      // and drawing while the framebuffer is lent leaves the renderer in the state the loan
+      // exists to protect.
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      buildResult = section->buildSomeMore(BUILD_PAGES_PER_CHUNK, FOREGROUND_BUILD_PARSE_STEPS_PER_TICK,
+                                           FOREGROUND_BUILD_PARSE_BYTES_PER_TICK, [&lock] { return lock.isStale(); });
+    }
     if (buildResult == Section::BuildResult::Cancelled || lock.isStale()) {
       return;
     }
