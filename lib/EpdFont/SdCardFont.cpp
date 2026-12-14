@@ -1508,7 +1508,8 @@ bool SdCardFont::advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16
   return false;
 }
 
-bool SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sortedNew, uint32_t newCount) {
+bool SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const SmallChunkArray<AdvanceEntry, 512>& sortedNew,
+                                       uint32_t newCount) {
   if (newCount == 0) return true;
   const uint32_t oldSize = advanceTableSize_[styleIdx];
   if (oldSize >= ADVANCE_CACHE_LIMIT) return true;  // already full
@@ -1530,7 +1531,7 @@ bool SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sor
   }
 
   const AdvanceEntry* a = advanceTable_[styleIdx];
-  const AdvanceEntry* b = sortedNew;
+  const SmallChunkArray<AdvanceEntry, 512>& b = sortedNew;
   uint32_t i = 0, j = 0, k = 0;
   while (k < mergedCap && (i < oldSize || j < newCount)) {
     if (i < oldSize && (j >= newCount || a[i].codepoint <= b[j].codepoint)) {
@@ -1690,8 +1691,10 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       continue;
     }
 
-    std::unique_ptr<AdvanceEntry[]> staged(new (std::nothrow) AdvanceEntry[needCount]);
-    if (!staged) {
+    // Block-chained staging: a flat AdvanceEntry[needCount] is ~1 KB for a full page, and
+    // with maxAlloc around 1 KB that single request was what aborted the page.
+    SmallChunkArray<AdvanceEntry, 512> staged;
+    if (!staged.resize(needCount)) {
       LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate staging for style %u", si);
       file.close();
       continue;
@@ -1722,10 +1725,10 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
 
     if (fetched > 0) {
       // Sort staged by codepoint, then merge into the persistent table.
-      std::sort(staged.get(), staged.get() + fetched,
+      std::sort(staged.begin(), staged.begin() + fetched,
                 [](const AdvanceEntry& a, const AdvanceEntry& b) { return a.codepoint < b.codepoint; });
       // A failed merge is already logged with its shortfall; the table just stays short.
-      mergeIntoAdvanceTable(si, staged.get(), fetched);
+      mergeIntoAdvanceTable(si, staged, fetched);
     }
 
     LOG_DBG("SDCF", "Advance table style %u: +%u from SD, total=%u/%u", si, fetched, advanceTableSize_[si],
