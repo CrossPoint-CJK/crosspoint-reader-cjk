@@ -377,7 +377,9 @@ class SdCardFont {
   uint32_t* advanceScratch_ = nullptr;
   uint32_t advanceScratchCapacity_ = 0;
   uint32_t acquireAdvanceScratch();
-  AdvanceEntry* advanceTable_[MAX_STYLES] = {};
+  // Advance tables live in 512 B blocks: a flat table is up to 6 KB (768 entries) and
+  // the merge's flat temporary was 1.5 KB, both above the device's largest free block.
+  SmallChunkArray<AdvanceEntry, 512> advanceTable_[MAX_STYLES];
   uint32_t advanceTableSize_[MAX_STYLES] = {};
   bool advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16_t* outAdvance) const;
   // Merge sortedNew (sorted by codepoint, no overlap with existing) into the
