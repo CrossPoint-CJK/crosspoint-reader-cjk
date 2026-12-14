@@ -1,3 +1,4 @@
+#include <HeapTrace.h>
 #include <OomSafeNet.h>
 
 #include <cstdlib>
@@ -8,6 +9,7 @@
 // aborts on exhaustion. Route every request through the safety net, which reclaims
 // rebuildable caches (tier2) and then the boot reservation (tier1) before giving up.
 void* operator new(std::size_t size) {
+  HeapTrace::noteRequest(size);
   if (void* memory = OomSafeNet::allocate(size)) return memory;
   std::terminate();
 }
