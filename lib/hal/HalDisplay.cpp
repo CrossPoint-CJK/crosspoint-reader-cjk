@@ -1,5 +1,8 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#include <HeapInventory.h>
+#include <HeapTrace.h>
+#include <OomSafeNet.h>
 
 // Global HalDisplay instance
 HalDisplay display;
@@ -11,6 +14,7 @@ HalDisplay::HalDisplay() : einkDisplay(EPD_SCLK, EPD_MOSI, EPD_CS, EPD_DC, EPD_R
 HalDisplay::~HalDisplay() {}
 
 void HalDisplay::begin(bool seamless) {
+  HeapTrace::mark("display-begin");
   // Set X3-specific panel mode before initializing.
   if (gpio.deviceIsX3()) {
     einkDisplay.setDisplayX3();
@@ -60,6 +64,14 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
 }
 
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
+  HeapTrace::summaryIfLow();
+  {
+    static std::size_t paintedPages = 0;
+    HeapInventory::logPage(++paintedPages);
+  }
+  // The refresh owns the panel bus until it completes; never reclaim inside it.
+  OomSafeNet::CriticalSection criticalSection;
+  OomSafeNet::reportSummary();
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -68,6 +80,7 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
 }
 
 void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
+  OomSafeNet::CriticalSection criticalSection;
   einkDisplay.displayWindow(x, y, w, h, turnOffScreen);
 }
 

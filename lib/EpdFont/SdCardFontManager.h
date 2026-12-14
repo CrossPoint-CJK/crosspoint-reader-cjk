@@ -33,6 +33,13 @@ class SdCardFontManager {
   // Unload everything, unregister from renderer.
   void unloadAll(GfxRenderer& renderer);
 
+  // Unload the additively-loaded face at `pointSize` (an extra UI size), keeping the
+  // reader-size face. Returns true when a face was freed. Callers hold the render lock.
+  bool unloadExtraSize(GfxRenderer& renderer, uint8_t pointSize);
+
+  // True when a face of that physical size is currently resident.
+  bool hasSize(uint8_t pointSize) const;
+
   // Look up the font ID for the loaded family. Returns 0 if nothing loaded
   // or familyName doesn't match.
   int getFontId(const std::string& familyName) const;

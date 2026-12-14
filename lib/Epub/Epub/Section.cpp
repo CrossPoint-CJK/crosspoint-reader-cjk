@@ -1,8 +1,10 @@
 #include "Section.h"
 
 #include <HalStorage.h>
+#include <HeapTrace.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <OomSafeNet.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -16,6 +18,24 @@
 #include "parsers/ChapterHtmlSlimParser.h"
 
 namespace {
+
+// Incremental builds are the suspected source of the 52 KB drop while the menu is open.
+void BUILD_MARK(const char* phase, const int spineIndex, const int built, const std::size_t lut = 0,
+                const std::size_t anchors = 0) {
+#ifdef ENABLE_SERIAL_LOG
+  LOG_INF("BUILD", "%s sec=%d free=%u max=%u built=%d lut=%u anchors=%u", phase, spineIndex,
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), built, static_cast<unsigned>(lut),
+          static_cast<unsigned>(anchors));
+#else
+  (void)phase;
+  (void)spineIndex;
+  (void)built;
+  (void)lut;
+  (void)anchors;
+#endif
+}
+
 // v28: text decoration bits now include line-through in serialized wordStyles.
 // v29: TextBlock word data stored as one flat arena (offset table + NUL-terminated
 // text blob) instead of length-prefixed strings and per-field arrays.
@@ -474,11 +494,16 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
   // would otherwise turn one "small" chunk into a blocking rebuild of the whole watermark.
   const int startCount = builtPageCount_;
   int parseSteps = 0;
+  int lastCount = builtPageCount_;
+  BUILD_MARK("start", spineIndex, builtPageCount_, build_->lut.size(),
+             build_->parser ? build_->parser->getAnchors().size() : 0);
   for (;;) {
     if (cancelFn && cancelFn()) {
       return BuildResult::Cancelled;
     }
     if (build_->parseComplete) {
+      BUILD_MARK("end", spineIndex, builtPageCount_, build_->lut.size(),
+                 build_->parser ? build_->parser->getAnchors().size() : 0);
       return finalizeBuild() ? BuildResult::Completed : BuildResult::Failed;
     }
     const auto status = build_->parser->parseStep(maxParseBytes);
@@ -498,15 +523,24 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
     if (cancelFn && cancelFn()) {
       return BuildResult::Cancelled;
     }
+    if (builtPageCount_ != lastCount) {
+      lastCount = builtPageCount_;
+      BUILD_MARK("page", spineIndex, builtPageCount_, build_->lut.size(),
+                 build_->parser ? build_->parser->getAnchors().size() : 0);
+    }
     // ParseStatus::More: yield once we've laid out the requested number of pages.
     if (maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) {
       build_->bytesConsumed = build_->parser->parseBytesConsumed();
+      BUILD_MARK("end", spineIndex, builtPageCount_, build_->lut.size(),
+                 build_->parser ? build_->parser->getAnchors().size() : 0);
       return BuildResult::Progressed;
     }
     // Background callers use a one-buffer budget so a sparse/oversized page cannot make the
     // cooperative build pump consume arbitrary parser and SD time before input is checked again.
     if (maxParseSteps > 0 && parseSteps >= maxParseSteps) {
       build_->bytesConsumed = build_->parser->parseBytesConsumed();
+      BUILD_MARK("end", spineIndex, builtPageCount_, build_->lut.size(),
+                 build_->parser ? build_->parser->getAnchors().size() : 0);
       return BuildResult::Progressed;
     }
   }
@@ -791,6 +825,7 @@ void Section::abandonBuild() {
 }
 
 std::unique_ptr<Page> Section::loadPageDuringBuild(const int page) {
+  OomSafeNet::CriticalSection criticalSection;
   if (!build_ || page < 0 || page >= static_cast<int>(build_->lut.size()) || !file) {
     return nullptr;
   }
@@ -829,6 +864,10 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
 }
 
 std::unique_ptr<Page> Section::loadPage(const int page) {
+  static bool firstLoad = true;
+  // The page being deserialized must survive any heap reclaim triggered by the
+  // allocations it is making right now.
+  OomSafeNet::CriticalSection criticalSection;
   if (page < 0) {
     return nullptr;
   }
@@ -841,7 +880,12 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
   if (page >= onDisk) {
     return nullptr;
   }
-  return loadPageAt(page);
+  auto loaded = loadPageAt(page);
+  if (firstLoad) {
+    firstLoad = false;
+    HeapTrace::mark("section-first-load");
+  }
+  return loaded;
 }
 
 std::string Section::getTextFromSectionFile() {

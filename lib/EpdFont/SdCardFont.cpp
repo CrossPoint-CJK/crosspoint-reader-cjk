@@ -1,7 +1,9 @@
 #include "SdCardFont.h"
 
 #include <HalStorage.h>
+#include <HeapInventory.h>
 #include <Logging.h>
+#include <OomSafeNet.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>
 
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <memory>
 
+#include "AdvanceBuffer.h"
 #include "EpdFontFamily.h"
 
 static_assert(sizeof(EpdGlyph) == 16, "EpdGlyph must be 16 bytes to match .cpfont file layout");
@@ -85,6 +88,24 @@ class ArenaWordIterator {
  private:
   const char* arena_;
   const uint32_t* offsets_;
+  uint32_t index_;
+};
+
+// Feeds a caller callback to buildAdvanceTableRange without materialising the words.
+class SourceWordIterator {
+ public:
+  SourceWordIterator(SdCardFont::WordSourceFn source, void* ctx, uint32_t index = 0)
+      : source_(source), ctx_(ctx), index_(index) {}
+  const char* operator*() const { return source_(ctx_, index_); }
+  SourceWordIterator& operator++() {
+    ++index_;
+    return *this;
+  }
+  bool operator!=(const SourceWordIterator& other) const { return index_ != other.index_; }
+
+ private:
+  SdCardFont::WordSourceFn source_;
+  void* ctx_;
   uint32_t index_;
 };
 
@@ -218,6 +239,9 @@ void SdCardFont::freeStyleAll(PerStyle& s) {
 // --- Global free/cleanup ---
 
 void SdCardFont::freeAll() {
+  delete[] advanceScratch_;
+  advanceScratch_ = nullptr;
+  advanceScratchCapacity_ = 0;
   clearOverflow();
   clearPersistentCache();
   for (auto& entry : metricsCache_) entry.valid = false;
@@ -1407,6 +1431,25 @@ void SdCardFont::clearCache() {
   }
 }
 
+// One allocation for the whole font lifetime, shrunk to what the heap can actually give.
+uint32_t SdCardFont::acquireAdvanceScratch() {
+  if (advanceScratch_ != nullptr) return advanceScratchCapacity_;
+
+  // Never fall back to many small allocations: that is what shredded the heap.
+  const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  const size_t bytes = AdvanceBuffer::bytesFor(maxBlock);
+  if (bytes == 0) return 0;
+  const uint32_t codepoints = static_cast<uint32_t>(AdvanceBuffer::codepointsFor(bytes));
+  uint32_t* buffer = new (std::nothrow) uint32_t[codepoints];
+  if (buffer == nullptr) return 0;
+  advanceScratch_ = buffer;
+  advanceScratchCapacity_ = codepoints;
+  HeapInventory::setAdvanceBytes(codepoints);
+  LOG_INF("SDCF", "advance buffer=%u allocs=1 maxAlloc=%u", static_cast<unsigned>(bytes),
+          static_cast<unsigned>(maxBlock));
+  return advanceScratchCapacity_;
+}
+
 // --- Advance table ---
 
 void SdCardFont::clearPersistentCache() {
@@ -1667,21 +1710,21 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
 
   unsigned long startMs = millis();
 
-  // +2 reserved slots for space and hyphen injected after the main scan.
-  static constexpr uint32_t MAX_UNIQUE_CODEPOINTS = 4096;
-  uint32_t* codepoints = new (std::nothrow) uint32_t[MAX_UNIQUE_CODEPOINTS + 2];
-  if (!codepoints) {
-    LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate codepoint buffer (%u bytes)", MAX_UNIQUE_CODEPOINTS * 4);
+  const uint32_t capacity = acquireAdvanceScratch();
+  if (capacity == 0) {
+    LOG_ERR("SDCF", "buildAdvanceTable: no codepoint buffer available");
     return -1;
   }
+  uint32_t* codepoints = advanceScratch_;
   uint32_t cpCount = 0;
   bool hitCap = false;
 
+  const uint32_t uniqueCapacity = capacity > 2 ? capacity - 2 : capacity;
   for (auto it = begin; it != end && !hitCap; ++it) {
-    hitCap = collectUniqueCodepoints(asCStr(*it), codepoints, cpCount, MAX_UNIQUE_CODEPOINTS);
+    hitCap = collectUniqueCodepoints(asCStr(*it), codepoints, cpCount, uniqueCapacity);
   }
   if (extraText && !hitCap) {
-    hitCap = collectUniqueCodepoints(extraText, codepoints, cpCount, MAX_UNIQUE_CODEPOINTS);
+    hitCap = collectUniqueCodepoints(extraText, codepoints, cpCount, uniqueCapacity);
   }
 
   if (includeSpace && std::none_of(codepoints, codepoints + cpCount, [](uint32_t c) { return c == ' '; }))
@@ -1691,13 +1734,19 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
 
   if (hitCap) {
     LOG_ERR("SDCF", "buildAdvanceTable: unique codepoint cap (%u) hit, layout may be approximate",
-            MAX_UNIQUE_CODEPOINTS);
+            static_cast<unsigned>(capacity));
   }
   std::sort(codepoints, codepoints + cpCount);
-  int totalMissed = fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
-  delete[] codepoints;
+  const int totalMissed = fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
   stats_.prewarmTotalMs = millis() - startMs;
   return totalMissed;
+}
+
+int SdCardFont::buildAdvanceTable(WordSourceFn source, void* ctx, uint32_t wordCount, bool includeHyphen,
+                                  uint8_t styleMask, const char* extraText) {
+  if (source == nullptr) return -1;
+  return buildAdvanceTableRange(SourceWordIterator(source, ctx, 0), SourceWordIterator(source, ctx, wordCount), false,
+                                includeHyphen, styleMask, extraText);
 }
 
 int SdCardFont::buildAdvanceTable(const char* utf8Text, uint8_t styleMask, const char* extraText) {

@@ -1,5 +1,6 @@
 #pragma once
 #include <HalStorage.h>
+#include <HeapInventory.h>
 
 #include <algorithm>
 #include <string>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "FootnoteEntry.h"
+#include "PageElementArena.h"
 #include "PageRenderCancellation.h"
 #include "blocks/ImageBlock.h"
 #include "blocks/TextBlock.h"
@@ -41,6 +43,8 @@ class PageElement {
     return !cancellation || !cancellation->requested();
   }
   virtual PageElementTag getTag() const = 0;  // Add type identification
+  // Heap bytes this element and its payload hold, for the heap inventory.
+  virtual size_t residentBytes() const { return sizeof(*this); }
 };
 
 // a line from a block element
@@ -59,7 +63,8 @@ class PageLine final : public PageElement {
   bool collectCodepoints(uint32_t* out, size_t max, size_t& count,
                          const PageRenderCancellation* cancellation = nullptr) const override;
   PageElementTag getTag() const override { return TAG_PageLine; }
-  static std::unique_ptr<PageLine> deserialize(HalFile& file);
+  size_t residentBytes() const override { return sizeof(*this) + (block ? block->residentBytes() : 0); }
+  static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
 };
 
 // New PageImage class
@@ -74,7 +79,8 @@ class PageImage final : public PageElement {
   void renderPlaceholder(GfxRenderer& renderer, int xOffset, int yOffset) const;
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageImage; }
-  static std::unique_ptr<PageImage> deserialize(HalFile& file);
+  size_t residentBytes() const override { return sizeof(*this); }
+  static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
   ImageBlock& getImageBlock() { return *imageBlock; }
   const ImageBlock& getImageBlock() const { return *imageBlock; }
 };
@@ -91,14 +97,44 @@ class PageHorizontalRule final : public PageElement {
               const PageRenderCancellation* cancellation = nullptr) override;
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageHorizontalRule; }
-  static std::unique_ptr<PageHorizontalRule> deserialize(HalFile& file);
+  static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
 };
 
 class Page {
  public:
   // the list of block index and line numbers on this page
-  std::vector<std::shared_ptr<PageElement>> elements;
+  std::vector<PageElement*> elements;
   std::vector<FootnoteEntry> footnotes;
+  // Owns every element above; nothing here is individually freed.
+  PageElementArena elementArena;
+
+  Page() = default;
+  // The destructor is virtual, so calling it through PageElement* dispatches to the real
+  // element type even though the storage belongs to the arena.
+  ~Page() {
+    for (PageElement* element : elements) {
+      element->~PageElement();
+    }
+    std::size_t resident = sizeof(Page);
+    for (const PageElement* element : elements) resident += element->residentBytes();
+    HeapInventory::removePageBytes(resident);
+    HeapInventory::removePage();
+  }
+  Page(const Page&) = delete;
+  Page& operator=(const Page&) = delete;
+  Page(Page&&) = delete;
+  Page& operator=(Page&&) = delete;
+
+  // Constructs one element inside the arena and records it. A null return means the
+  // heap could not supply another block and the caller must fail cleanly.
+  template <typename T, typename... Args>
+  T* emplaceElement(Args&&... args) {
+    void* memory = elementArena.take(sizeof(T), alignof(T));
+    if (memory == nullptr) return nullptr;
+    T* element = new (memory) T(std::forward<Args>(args)...);
+    elements.push_back(element);
+    return element;
+  }
   static constexpr uint16_t MAX_FOOTNOTES_PER_PAGE = 16;
 
   void addFootnote(const char* number, const char* href) {
@@ -127,18 +163,18 @@ class Page {
   // Check if page contains any images (used to force full refresh)
   bool hasImages() const {
     return std::any_of(elements.begin(), elements.end(),
-                       [](const std::shared_ptr<PageElement>& el) { return el->getTag() == TAG_PageImage; });
+                       [](const PageElement* el) { return el->getTag() == TAG_PageImage; });
   }
 
   bool hasImagesNeedingDecode() const {
-    return std::any_of(elements.begin(), elements.end(), [](const std::shared_ptr<PageElement>& element) {
+    return std::any_of(elements.begin(), elements.end(), [](const PageElement* element) {
       return element->getTag() == TAG_PageImage &&
              static_cast<const PageImage&>(*element).getImageBlock().needsDecode();
     });
   }
 
   bool prepareImages(const PageRenderCancellation* cancellation = nullptr) {
-    const auto preparationSucceeded = [cancellation](const std::shared_ptr<PageElement>& element) {
+    const auto preparationSucceeded = [cancellation](PageElement* element) {
       if (cancellation && cancellation->requested()) {
         return false;
       }

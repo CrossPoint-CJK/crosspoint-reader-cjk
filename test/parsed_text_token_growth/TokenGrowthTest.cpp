@@ -54,6 +54,7 @@ bool GfxRenderer::isSdCardFont(int) const { return g_sdFont; }
 void GfxRenderer::resetSdCardFontAdvances(int) const {}
 
 void GfxRenderer::ensureSdCardFontReady(int, const char*, const uint32_t*, uint32_t, bool, uint8_t) const {}
+void GfxRenderer::ensureSdCardFontReady(int, WordSource, void*, uint32_t, bool, uint8_t) const {}
 
 void GfxRenderer::ensureSdCardFontReady(int, const std::vector<std::string>&, bool, uint8_t) const {
   g_vectorOverloadUsed = true;

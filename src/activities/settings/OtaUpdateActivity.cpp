@@ -18,6 +18,7 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/HttpDownloader.h"
 #include "network/OtaUpdater.h"
 
 namespace {
@@ -121,9 +122,12 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
       cache->clearCache();
     }
   }
+  HttpDownloader::logHeapPoint("ota-after-release");
   LOG_DBG("OTA", "Heap before update check: free=%d max=%d", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 
+  HttpDownloader::logHeapPoint("ota-before-tls");
   const auto res = updater.checkForUpdate();
+  HttpDownloader::logHeapPoint("ota-done");
   if (res != OtaUpdater::OK) {
     LOG_DBG("OTA", "Update check failed: %d", res);
     {

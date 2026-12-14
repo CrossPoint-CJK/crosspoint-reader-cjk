@@ -45,5 +45,10 @@ class HttpDownloader {
   static DownloadError downloadToFile(const std::string& url, const std::string& destPath,
                                       ProgressCallback progress = nullptr, bool* cancelFlag = nullptr,
                                       const std::string& username = "", const std::string& password = "",
-                                      CancelCallback cancel = nullptr, size_t maxBytes = 0);
+                                      CancelCallback cancel = nullptr, size_t maxBytes = 0,
+                                      const char* heapPhase = nullptr);
+
+  // One-line heap sample for the pre-TLS phases, e.g. "[HEAP] fd-before-tls free=...
+  // max=... maxAlloc=...". Compiled out when serial logging is disabled.
+  static void logHeapPoint(const char* phase);
 };
