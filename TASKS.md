@@ -468,3 +468,18 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 2. **靠 `operator new` 返回 nullptr 才没崩**：违反 C++ 契约（`vector`/`string` 拿到空缓冲即 UB）。今天 24 页没崩，不代表所有路径都检查了返回值。
 
 修正方向（已派）：回收“无进展即停”+ 一页一行汇总日志；全局 `new` 恢复标准语义（回收无效即 terminate），改把**已知热路径调用点**（`PageLine::deserialize` 的 `make_unique<uint8_t[]>` 等）改成 nothrow + 空值优雅处理。
+
+## 开机内存账本（2026-12-14 真机实测，`f8b5ba29`）
+
+| 步骤 | Δ free | 累计剩余 | 说明 |
+|---|---:|---:|---|
+| system-begin | — | 218,972 | 基础 |
+| storage-before/after | −356 | 218,616 | |
+| stores-loaded | −10,844 | 207,772 | RECENT_BOOKS 等 |
+| opds-loaded + theme | −300 | 207,472 | |
+| disp-begin | −49,264 | 158,208 | framebuffer 48,000（必需） |
+| activity-manager-begin | −9,080 | 149,080 | 待查 |
+| after-display-fonts | −38,152 | 110,928 | **最大可动目标** |
+| setup-end | −1,992 | 108,936 | |
+
+结论：`setup()` 共吃 98.5 KB；其中 framebuffer 48 KB 是必需基线，**字体加载 38 KB + 商店数据 10.8 KB + activity-manager 9 KB 是可动目标**。`max=114,676` 在字体加载后降为 `98,292`，说明开机阶段堆仍充裕，`maxAlloc` 塌到百字节级发生在阅读期。
