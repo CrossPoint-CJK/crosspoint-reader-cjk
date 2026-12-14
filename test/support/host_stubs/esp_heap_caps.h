@@ -19,6 +19,26 @@ inline size_t& hostFreeHeap() {
 inline size_t heap_caps_get_largest_free_block(int) { return hostLargestFreeBlock(); }
 inline size_t heap_caps_get_free_size(int) { return hostFreeHeap(); }
 
+struct multi_heap_info_t {
+  size_t total_free_bytes;
+  size_t total_allocated_bytes;
+  size_t largest_free_block;
+  size_t minimum_free_bytes;
+  size_t allocated_blocks;
+  size_t free_blocks;
+  size_t total_blocks;
+};
+
 inline size_t heap_caps_get_total_size(int) { return 1u << 20; }
+
+inline void heap_caps_get_info(multi_heap_info_t* info, int) {
+  info->total_free_bytes = hostFreeHeap();
+  info->total_allocated_bytes = 0;
+  info->largest_free_block = hostLargestFreeBlock();
+  info->minimum_free_bytes = hostFreeHeap();
+  info->allocated_blocks = 0;
+  info->free_blocks = 0;
+  info->total_blocks = 0;
+}
 
 inline size_t heap_caps_get_minimum_free_size(int) { return 1u << 20; }
