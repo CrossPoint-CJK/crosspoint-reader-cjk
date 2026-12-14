@@ -1,6 +1,7 @@
 #include "SdCardFontSystem.h"
 
 #include <GfxRenderer.h>
+#include <HeapTrace.h>
 #include <Logging.h>
 
 #include <string>
@@ -46,7 +47,9 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
   if (!FontInstaller::recoverInterruptedInstalls()) {
     LOG_ERR("SDFS", "Some interrupted font transactions could not be recovered");
   }
+  HeapTrace::mark("sdfs-recover-installs");
   registry_.discover();
+  HeapTrace::mark("sdfs-registry-discover");
 
   SETTINGS.sdFontIdResolver = [](void* ctx, const char* familyName, uint8_t fontSizeEnum) -> int {
     return static_cast<SdCardFontSystem*>(ctx)->resolveFontId(familyName, fontSizeEnum);
@@ -54,6 +57,7 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
   SETTINGS.sdFontResolverCtx = this;
 
   ensureLoaded(renderer);
+  HeapTrace::mark("sdfs-ensure-loaded");
   LOG_DBG("SDFS", "SD font system ready (%d families discovered)", registry_.getFamilyCount());
 }
 
