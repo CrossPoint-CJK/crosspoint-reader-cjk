@@ -547,3 +547,11 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - 真机 `pw3`：`prewarm_fail` 20 → **9**（分块生效），但 `abort=1`、`OOM_reclaim=3319`、`renders=10/24`、`MinFree 172 / MaxAlloc_min 84`。崩点：`request=315 maxAlloc=4 free=404`，堆已见底。
 - 未接：`mergeIntoAdvanceTable` 的 1.5 KB 扁平临时数组流式重写（失败时静默放弃合并，需补）；主机缺 prewarm 逐项对拍。
 - 结论：分块把 prewarm 的入口门槛降下来了，但**每页总需求未降**，跑长段后堆仍然见底（404 B）。下一步不是继续降单次请求，而是降每页总峰值。
+
+## 上游同修（2026-12-14，master，gate 6/6）
+
+- 上游 `crosspoint-reader/crosspoint-reader` 已 fetch 到 `upstream/master` / `upstream/develop`（develop 领先 175 提交）。
+- 已合入：`5d18bee7`（BiDi workspace 首次使用分配，064be819）、`f7716534`（去掉书签缓存固定 reserve，b4e7f4e8）。
+- 跳过：`70b3b1a3`（reduce font download heap，10 文件/8 个 UU，冲突过大）。
+- 待做：`4663d177`（共享 SD 字体 interval 表——上游用 LXGWWenKai 4000 intervals × 12 B = 48 KB/份 × 3 个 UI 字号说明 CJK SD 字体会把 X4 撑爆；我们当前 NotoSansSC 只有 84 intervals 所以没暴露）。
+- 真机 `up1`/`up2`：`abort=0` ×2，渲染 22/24 与 21/24，中位 4588 / 4025ms，`prewarm_fail` 25 / 19，`MinFree` 208 / 160，`MaxAlloc_min` 756 / 308。
