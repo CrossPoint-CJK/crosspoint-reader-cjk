@@ -345,8 +345,11 @@ void enterDeepSleep(bool fromTimeout = false) {
 
 void setupDisplayAndFonts(bool seamless = false) {
   display.begin(seamless);
+  HeapTrace::mark("disp-begin");
   renderer.begin();
+  HeapTrace::mark("renderer-begin");
   activityManager.begin();
+  HeapTrace::mark("activity-manager-begin");
   LOG_DBG("MAIN", "Display initialized");
 
   // Initialize font decompressor for compressed reader fonts
@@ -355,6 +358,7 @@ void setupDisplayAndFonts(bool seamless = false) {
   }
   fontCacheManager.setFontDecompressor(&fontDecompressor);
   renderer.setFontCacheManager(&fontCacheManager);
+  HeapTrace::mark("decompressor-init");
   renderer.insertFont(NOTOSERIF_14_FONT_ID, notoserif14FontFamily);
 #ifndef OMIT_FONTS
   renderer.insertFont(NOTOSERIF_12_FONT_ID, notoserif12FontFamily);
@@ -445,6 +449,7 @@ void setup() {
 
   // SD Card Initialization
   // We need 6 open files concurrently when parsing a new chapter
+  HeapTrace::mark("storage-before");
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
     setupDisplayAndFonts(isSilentReboot);
@@ -454,16 +459,24 @@ void setup() {
     return;
   }
 
+  HeapTrace::mark("storage-after");
+
   HalSystem::checkPanic();
+  HeapTrace::mark("panic-check");
 
   SETTINGS.loadFromFile();
   APP_STATE.loadFromFile();
   RECENT_BOOKS.loadFromFile();
+  HeapTrace::mark("stores-loaded");
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
+  HeapTrace::mark("i18n");
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
+  HeapTrace::mark("opds-loaded");
   UITheme::getInstance().reload();
+  HeapTrace::mark("theme");
   BLUETOOTH_PAGE_TURN.begin();
+  HeapTrace::mark("bluetooth");
   ButtonNavigator::setMappedInputManager(mappedInputManager);
 
   // Keep the CJK reader fallback/font settings and dark-mode image policy.
@@ -524,10 +537,14 @@ void setup() {
                                 ? BootResume::QuickResume
                                 : BootResume::Splash;
 
+  HeapTrace::mark("before-display-fonts");
   setupDisplayAndFonts(resume != BootResume::Splash);
+  HeapTrace::mark("after-display-fonts");
 
   FontManager::getInstance().scanFonts();
+  HeapTrace::mark("fonts-scanned");
   FontManager::getInstance().loadSettings();
+  HeapTrace::mark("font-settings");
   switch (resume) {
     case BootResume::Silent:
       // Splash skipped: the routing block below picks the target activity; the
