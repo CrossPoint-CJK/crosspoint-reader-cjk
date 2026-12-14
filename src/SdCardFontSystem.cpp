@@ -121,6 +121,7 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer) {
 
   if (readerFamily) {
     if (manager_.loadFamily(*readerFamily, renderer, sizeEnum)) {
+      HeapTrace::mark("sdfs-reader-face");
       LOG_DBG("SDFS", "Loaded reader font family: %s (%u pt)", wantedReader.c_str(), manager_.currentPointSize());
     } else {
       LOG_ERR("SDFS", "Failed to load reader font family: %s (clearing)", wantedReader.c_str());
@@ -133,6 +134,7 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer) {
 
   if (uiFamily) {
     if (setupUiFallbacks(renderer, *uiFamily)) {
+      HeapTrace::mark("sdfs-ui-faces");
       loadedUiFamilyName_ = wantedUi;
       LOG_DBG("SDFS", "Loaded UI font family: %s", wantedUi.c_str());
     } else {
@@ -235,6 +237,7 @@ bool SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer, const SdCardFontF
     nearestLoadedFontId = sdFontId;
     nearestLoadedPointSize = ui.pointSize;
     loadedAny = true;
+    HeapTrace::mark(ui.pointSize == 12 ? "sdfs-ui-12pt" : (ui.pointSize == 10 ? "sdfs-ui-10pt" : "sdfs-ui-8pt"));
   }
   return loadedAny;
 }
