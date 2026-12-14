@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdlib>
 
 // Host stand-in for the ESP-IDF heap capability queries used by the admission checks.
 #define MALLOC_CAP_8BIT 0x0004
@@ -42,3 +43,8 @@ inline void heap_caps_get_info(multi_heap_info_t* info, int) {
 }
 
 inline size_t heap_caps_get_minimum_free_size(int) { return 1u << 20; }
+
+// Raw block allocation used by the chunked word arena; the host build maps it to malloc
+// so the arena's block-chain behaviour is exercised without the ESP-IDF heap.
+inline void* heap_caps_malloc(size_t size, int) { return std::malloc(size ? size : 1); }
+inline void heap_caps_free(void* pointer) { std::free(pointer); }

@@ -9,8 +9,8 @@ WordArena::~WordArena() {
   Block* block = head_;
   while (block != nullptr) {
     Block* next = block->next;
-    delete[] block->data;
-    delete block;
+    heap_caps_free(block->data);
+    heap_caps_free(block);
     block = next;
     HeapInventory::removeParsedTextBytes(kBlockBytes);
   }
@@ -18,10 +18,14 @@ WordArena::~WordArena() {
 
 WordArena::WordArena(WordArena&& other) noexcept
     : head_(other.head_), current_(other.current_), blockCount_(other.blockCount_), totalBytes_(other.totalBytes_) {
+  // The block index is what view() resolves offsets through; a move that left it behind
+  // turned every later lookup into a null pointer, which the layout code dereferenced.
+  for (size_t i = 0; i < kMaxBlocks; ++i) index_[i] = other.index_[i];
   other.head_ = nullptr;
   other.current_ = nullptr;
   other.blockCount_ = 0;
   other.totalBytes_ = 0;
+  for (auto*& slot : other.index_) slot = nullptr;
 }
 
 WordArena& WordArena::operator=(WordArena&& other) noexcept {
@@ -31,24 +35,30 @@ WordArena& WordArena::operator=(WordArena&& other) noexcept {
   current_ = other.current_;
   blockCount_ = other.blockCount_;
   totalBytes_ = other.totalBytes_;
+  for (size_t i = 0; i < kMaxBlocks; ++i) index_[i] = other.index_[i];
   other.head_ = nullptr;
   other.current_ = nullptr;
   other.blockCount_ = 0;
   other.totalBytes_ = 0;
+  for (auto*& slot : other.index_) slot = nullptr;
   return *this;
 }
 
 bool WordArena::addBlock() {
-  auto* block = new (std::nothrow) Block();
+  // Raw heap calls on purpose: an arena block is not a C++ object, and routing it through
+  // operator new would run the global allocator's reclaim path on every failure.
+  auto* block = static_cast<Block*>(heap_caps_malloc(sizeof(Block), MALLOC_CAP_8BIT));
   if (block == nullptr) return false;
-  block->data = new (std::nothrow) uint8_t[kBlockBytes];
+  block->next = nullptr;
+  block->data = static_cast<uint8_t*>(heap_caps_malloc(kBlockBytes, MALLOC_CAP_8BIT));
   if (block->data == nullptr) {
-    delete block;
+    heap_caps_free(block);
     return false;
   }
+  block->used = 0;
   if (blockCount_ >= kMaxBlocks) {
-    delete[] block->data;
-    delete block;
+    heap_caps_free(block->data);
+    heap_caps_free(block);
     return false;
   }
   index_[blockCount_] = block;
@@ -112,8 +122,8 @@ void WordArena::clear() {
   Block* block = head_;
   while (block != nullptr) {
     Block* next = block->next;
-    delete[] block->data;
-    delete block;
+    heap_caps_free(block->data);
+    heap_caps_free(block);
     block = next;
     HeapInventory::removeParsedTextBytes(kBlockBytes);
   }

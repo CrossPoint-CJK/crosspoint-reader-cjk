@@ -102,6 +102,32 @@ int main() {
   require(arena.totalBytes() > 0, "logical bytes must be counted");
   require(arena.capacityBytes() == arena.blockCount() * WordArena::kBlockBytes, "capacity is block-aligned");
 
+  // eraseFront() rebuilds the arena and moves it into place. A move that drops the block
+  // index makes every later view() return an empty string, and layout then dereferences a
+  // null word pointer on device. Check both move paths resolve the original offsets.
+  {
+    WordArena source;
+    std::vector<uint32_t> movedOffsets;
+    for (const auto& word : words) {
+      uint32_t moved = 0;
+      require(source.append(word, moved), "append into the moved-from arena must succeed");
+      movedOffsets.push_back(moved);
+    }
+    WordArena moved(std::move(source));
+    for (size_t i = 0; i < words.size(); ++i) {
+      require(moved.view(movedOffsets[i], words[i].size()) == std::string_view(words[i]),
+              "a moved arena must still resolve its offsets");
+    }
+
+    WordArena assigned;
+    assigned = std::move(moved);
+    for (size_t i = 0; i < words.size(); ++i) {
+      require(assigned.view(movedOffsets[i], words[i].size()) == std::string_view(words[i]),
+              "a move-assigned arena must still resolve its offsets");
+    }
+    assigned.clear();
+  }
+
   arena.clear();
   require(arena.blockCount() == 0 && arena.totalBytes() == 0, "clear must release every block");
 
