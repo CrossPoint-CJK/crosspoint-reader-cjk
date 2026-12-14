@@ -90,6 +90,12 @@ class ActivityManager {
   // Protected by activityManagerSpinlock together with waitingTaskHandle.
   uint32_t waitingRenderSerial = 0;
 
+  // UI faces are released once when a reader activity takes over and restored once when it
+  // hands back, so the reader never pays for the 12pt/10pt menu faces. Tracked here because
+  // needsReaderFontMemory() alone flips during a single reading session and would thrash.
+  bool uiFacesReleasedForReading = false;
+  bool uiFaceRestoreDeferred = false;
+
   void notifyRenderTask();
 
  public:
