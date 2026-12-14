@@ -69,6 +69,26 @@ int main() {
   release(a);
   release(b);
   release(otherKind);
+  require(slotCount() == 0, "all tables must be released before the adopt checks");
+
+  // adopt: first buffer is taken as-is (no copy), a second identical buffer is matched and
+  // handed back to the caller to free, and the pool keeps exactly one table.
+  auto* own1 = new std::uint32_t[64];
+  auto* own2 = new std::uint32_t[64];
+  require(own1 != nullptr && own2 != nullptr, "test buffers must allocate");
+  std::memcpy(own1, tableA.data(), 64 * sizeof(std::uint32_t));
+  std::memcpy(own2, tableA.data(), 64 * sizeof(std::uint32_t));
+  const void* adopted = adopt(Kind::Full, 64, own1, sizeof(std::uint32_t));
+  require(adopted == own1, "adopt must keep the caller's buffer without copying");
+  require(refCount(adopted) == 1, "adopted table starts at ref 1");
+  const void* merged = adopt(Kind::Full, 64, own2, sizeof(std::uint32_t));
+  require(merged == own1, "a second equal buffer must match the existing table");
+  require(refCount(own1) == 2, "match raises the reference count");
+  require(merged != own2, "the caller's second buffer is not kept");
+  delete[] own2;  // caller frees the buffer the pool did not take
+  release(adopted);
+  release(merged);
+  require(slotCount() == 0, "adopted table must be freed at zero refs");
   require(slotCount() == 0, "all tables must be released");
 
   if (failures != 0) {
