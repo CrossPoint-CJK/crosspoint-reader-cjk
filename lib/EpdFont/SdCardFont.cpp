@@ -1481,10 +1481,10 @@ bool SdCardFont::advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16
   return false;
 }
 
-void SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sortedNew, uint32_t newCount) {
-  if (newCount == 0) return;
+bool SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sortedNew, uint32_t newCount) {
+  if (newCount == 0) return true;
   const uint32_t oldSize = advanceTableSize_[styleIdx];
-  if (oldSize >= ADVANCE_CACHE_LIMIT) return;  // already full
+  if (oldSize >= ADVANCE_CACHE_LIMIT) return true;  // already full
 
   // Cap the merged size at ADVANCE_CACHE_LIMIT. Anything past the cap is
   // dropped from the tail of the sorted merge — a deterministic, bounded loss
@@ -1494,8 +1494,12 @@ void SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sor
 
   AdvanceEntry* merged = new (std::nothrow) AdvanceEntry[mergedCap];
   if (!merged) {
-    LOG_ERR("SDCF", "mergeIntoAdvanceTable: alloc failed (%u entries) style %u", mergedCap, styleIdx);
-    return;
+    // Never silent: an abandoned merge leaves the advance table short and changes glyph
+    // spacing with no other trace, so report the shortfall and let the caller decide.
+    LOG_ERR("SDCF", "merge abandoned need=%u maxAlloc=%u style=%u",
+            static_cast<unsigned>(mergedCap * sizeof(AdvanceEntry)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), styleIdx);
+    return false;
   }
 
   const AdvanceEntry* a = advanceTable_[styleIdx];
@@ -1512,6 +1516,7 @@ void SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sor
   delete[] advanceTable_[styleIdx];
   advanceTable_[styleIdx] = merged;
   advanceTableSize_[styleIdx] = k;
+  return true;
 }
 
 bool SdCardFont::hasAdvanceTable() const {
@@ -1692,6 +1697,7 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       // Sort staged by codepoint, then merge into the persistent table.
       std::sort(staged.get(), staged.get() + fetched,
                 [](const AdvanceEntry& a, const AdvanceEntry& b) { return a.codepoint < b.codepoint; });
+      // A failed merge is already logged with its shortfall; the table just stays short.
       mergeIntoAdvanceTable(si, staged.get(), fetched);
     }
 
