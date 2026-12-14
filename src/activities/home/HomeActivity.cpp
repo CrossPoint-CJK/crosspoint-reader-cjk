@@ -5,6 +5,7 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <HeapTrace.h>
 #include <I18n.h>
 #include <Utf8.h>
 #include <Xtc.h>
@@ -160,6 +161,7 @@ void HomeActivity::loadNextRecentCover(int coverHeight) {
   recentsLoaded = true;
 }
 void HomeActivity::onEnter() {
+  HeapTrace::mark("home-enter");
   Activity::onEnter();
 
   hasOpdsServers = OPDS_STORE.hasServers();

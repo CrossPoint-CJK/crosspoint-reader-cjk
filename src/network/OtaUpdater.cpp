@@ -108,8 +108,8 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   // Content-Range header, which that path rejects (field: "Invalid
   // Content-Range for requested bytes 0-12287"). The body is bounded instead
   // by the explicit size check on the staged file below.
-  const HttpDownloader::DownloadError dlError =
-      HttpDownloader::downloadToFile(latestReleaseUrl, OTA_RELEASE_JSON_PATH, nullptr, nullptr, "", "", nullptr, 0);
+  const HttpDownloader::DownloadError dlError = HttpDownloader::downloadToFile(
+      latestReleaseUrl, OTA_RELEASE_JSON_PATH, nullptr, nullptr, "", "", nullptr, 0, "ota");
   if (dlError != HttpDownloader::DownloadError::OK) {
     LOG_ERR("OTA", "Release metadata fetch failed: %d", static_cast<int>(dlError));
     return HTTP_ERROR;

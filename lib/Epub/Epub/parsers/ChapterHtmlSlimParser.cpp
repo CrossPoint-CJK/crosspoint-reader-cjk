@@ -342,7 +342,10 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
     LOG_ERR("EHP", "Failed to create PageHorizontalRule");
     return;
   }
-  currentPage->elements.push_back(pageRule);
+  if (currentPage->emplaceElement<PageHorizontalRule>(*pageRule) == nullptr) {
+    LOG_ERR("EHP", "OOM: PageHorizontalRule arena");
+    return;
+  }
   currentPageNextY = static_cast<int16_t>(currentPageNextY + ruleThickness + bottomSpacing);
 
   if (!pendingAnchorId.empty()) {
@@ -759,7 +762,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   LOG_ERR("EHP", "Failed to create PageImage");
                   return;
                 }
-                self->currentPage->elements.push_back(pageImage);
+                if (self->currentPage->emplaceElement<PageImage>(*pageImage) == nullptr) {
+                  LOG_ERR("EHP", "OOM: PageImage arena");
+                  return;
+                }
                 self->currentPageNextY += displayHeight + imageMarginBottom;
 
                 // The image consumed the empty block's accumulated vertical spacing.
@@ -1505,7 +1511,10 @@ void ChapterHtmlSlimParser::addLineToPage(std::shared_ptr<TextBlock> line) {
 
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
-  currentPage->elements.push_back(std::make_shared<PageLine>(line, xOffset, currentPageNextY));
+  if (currentPage->emplaceElement<PageLine>(line, xOffset, currentPageNextY) == nullptr) {
+    LOG_ERR("EHP", "OOM: PageLine arena");
+    return;
+  }
   currentPageNextY += lineHeight;
 }
 

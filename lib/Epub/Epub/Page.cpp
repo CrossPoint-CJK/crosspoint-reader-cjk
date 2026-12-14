@@ -9,10 +9,10 @@
 namespace {
 
 template <typename Predicate>
-bool renderFilteredPageElements(const std::vector<std::shared_ptr<PageElement>>& elements, GfxRenderer& renderer,
-                                const int fontId, const int xOffset, const int yOffset,
-                                const PageRenderCancellation* const cancellation, Predicate&& predicate) {
-  for (const auto& element : elements) {
+bool renderFilteredPageElements(const std::vector<PageElement*>& elements, GfxRenderer& renderer, const int fontId,
+                                const int xOffset, const int yOffset, const PageRenderCancellation* const cancellation,
+                                Predicate&& predicate) {
+  for (PageElement* const element : elements) {
     if (cancellation && cancellation->requested()) {
       return false;
     }
@@ -48,7 +48,7 @@ bool PageLine::serialize(HalFile& file) {
   return block->serialize(file);
 }
 
-std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file) {
+bool PageLine::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
   int16_t xPos;
   int16_t yPos;
   serialization::readPod(file, xPos);
@@ -57,15 +57,16 @@ std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file) {
   auto tb = TextBlock::deserialize(file);
   if (!tb) {
     LOG_ERR("PGE", "Deserialization failed: null TextBlock");
-    return nullptr;
+    return false;
   }
 
-  auto* line = new (std::nothrow) PageLine(std::move(tb), xPos, yPos);
-  if (!line) {
+  void* memory = arena.take(sizeof(PageLine), alignof(PageLine));
+  if (memory == nullptr) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageLine");
-    return nullptr;
+    return false;
   }
-  return std::unique_ptr<PageLine>(line);
+  out.push_back(new (memory) PageLine(std::move(tb), xPos, yPos));
+  return true;
 }
 
 bool PageImage::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset,
@@ -89,14 +90,20 @@ bool PageImage::serialize(HalFile& file) {
   return imageBlock->serialize(file);
 }
 
-std::unique_ptr<PageImage> PageImage::deserialize(HalFile& file) {
+bool PageImage::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
   int16_t xPos;
   int16_t yPos;
   serialization::readPod(file, xPos);
   serialization::readPod(file, yPos);
 
   auto ib = ImageBlock::deserialize(file);
-  return std::unique_ptr<PageImage>(new PageImage(std::move(ib), xPos, yPos));
+  void* memory = arena.take(sizeof(PageImage), alignof(PageImage));
+  if (memory == nullptr) {
+    LOG_ERR("PGE", "Deserialization failed: could not allocate PageImage");
+    return false;
+  }
+  out.push_back(new (memory) PageImage(std::move(ib), xPos, yPos));
+  return true;
 }
 
 bool PageHorizontalRule::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset,
@@ -121,7 +128,7 @@ bool PageHorizontalRule::serialize(HalFile& file) {
   return true;
 }
 
-std::unique_ptr<PageHorizontalRule> PageHorizontalRule::deserialize(HalFile& file) {
+bool PageHorizontalRule::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
   int16_t xPos = 0;
   int16_t yPos = 0;
   uint16_t width = 0;
@@ -134,15 +141,16 @@ std::unique_ptr<PageHorizontalRule> PageHorizontalRule::deserialize(HalFile& fil
   if (width == 0 || thickness == 0) {
     LOG_ERR("PGE", "Deserialization failed: invalid horizontal rule metadata (width=%u thickness=%u)", width,
             thickness);
-    return nullptr;
+    return false;
   }
 
-  auto* rule = new (std::nothrow) PageHorizontalRule(width, thickness, xPos, yPos);
-  if (!rule) {
+  void* memory = arena.take(sizeof(PageHorizontalRule), alignof(PageHorizontalRule));
+  if (memory == nullptr) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageHorizontalRule");
-    return nullptr;
+    return false;
   }
-  return std::unique_ptr<PageHorizontalRule>(rule);
+  out.push_back(new (memory) PageHorizontalRule(width, thickness, xPos, yPos));
+  return true;
 }
 
 bool Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset,
@@ -241,7 +249,12 @@ bool Page::serialize(HalFile& file) const {
 }
 
 std::unique_ptr<Page> Page::deserialize(HalFile& file) {
-  auto page = std::unique_ptr<Page>(new Page());
+  auto page = std::unique_ptr<Page>(new (std::nothrow) Page());
+  if (!page) {
+    LOG_ERR("PGE", "OOM: Page");
+    return nullptr;
+  }
+  HeapInventory::addPage();
 
   uint16_t count;
   serialization::readPod(file, count);
@@ -251,28 +264,32 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     serialization::readPod(file, tag);
 
     if (tag == TAG_PageLine) {
-      auto pl = PageLine::deserialize(file);
-      if (!pl) {
+      if (!PageLine::deserialize(file, page->elementArena, page->elements)) {
         return nullptr;
       }
-      page->elements.push_back(std::move(pl));
     } else if (tag == TAG_PageImage) {
-      auto pi = PageImage::deserialize(file);
-      if (!pi) {
+      if (!PageImage::deserialize(file, page->elementArena, page->elements)) {
         return nullptr;
       }
-      page->elements.push_back(std::move(pi));
     } else if (tag == TAG_PageHorizontalRule) {
-      auto rule = PageHorizontalRule::deserialize(file);
-      if (!rule) {
+      if (!PageHorizontalRule::deserialize(file, page->elementArena, page->elements)) {
         return nullptr;
       }
-      page->elements.push_back(std::move(rule));
     } else {
       LOG_ERR("PGE", "Deserialization failed: Unknown tag %u", tag);
       return nullptr;
     }
   }
+
+  {
+    std::size_t resident = sizeof(Page);
+    for (const PageElement* element : page->elements) resident += element->residentBytes();
+    HeapInventory::addPageBytes(resident);
+  }
+  LOG_DBG("PGE", "elements=%u blocks=%u allocs=%u maxblock=%u", static_cast<unsigned>(page->elements.size()),
+          static_cast<unsigned>(page->elementArena.blockCount()),
+          static_cast<unsigned>(page->elementArena.blockCount() + 1),
+          static_cast<unsigned>(PageElementArena::kBlockBytes));
 
   // Deserialize footnotes
   uint16_t fnCount;

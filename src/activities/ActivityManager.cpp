@@ -5,6 +5,7 @@
 #include <FontManager.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
+#include <SdCardFontSystem.h>
 
 #include "CrossPointState.h"
 #include "OpdsServerStore.h"
@@ -130,6 +131,16 @@ void ActivityManager::updateReaderUiGlyphCacheMode() {
           readerFontMemoryNeeded ? "needed" : "available", static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()));
   FontManager::getInstance().setUiGlyphCacheSuspended(readerFontMemoryNeeded);
+  // The reader shows the reader face plus the small top-bar face; menus need the 12pt and
+  // 10pt UI faces. Only touch them while the render lock is already held, so a transition
+  // that runs without it simply leaves the faces as they are.
+  if (RenderLock::peek()) {
+    if (readerFontMemoryNeeded) {
+      sdFontSystem.releaseUiFacesForReading(renderer);
+    } else {
+      sdFontSystem.restoreUiFaces(renderer);
+    }
+  }
   LOG_DBG("ACT", "UI cache update complete: free=%u max=%u", static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()));
 }

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "WordArena.h"
 #include "blocks/BlockStyle.h"
 #include "blocks/TextBlock.h"
 
@@ -17,7 +18,7 @@ class GfxRenderer;
 class ParsedText {
   // Store all tokens in a contiguous byte arena.  CJK parsing can emit hundreds
   // of tokens per paragraph; offsets avoid one heap allocation per token.
-  std::vector<char> wordArena;
+  WordArena wordArena;
   std::vector<uint32_t> wordOffsets;
   std::vector<uint16_t> wordLengths;
   std::vector<EpdFontFamily::Style> wordStyles;
@@ -45,11 +46,12 @@ class ParsedText {
   std::vector<bool> reorderedFocusSuffixScratch;
   std::vector<uint16_t> visualOrderScratch;
 
-  std::string_view wordView(size_t index) const { return {wordArena.data() + wordOffsets[index], wordLengths[index]}; }
-  bool heapAllowsGrowth(size_t bytes);
-  // Admits the arena growth for `bytes` more characters (size + bytes + terminator).
-  bool admitsArenaGrowth(size_t bytes);
+  std::string_view wordView(size_t index) const { return wordArena.view(wordOffsets[index], wordLengths[index]); }
+  // Words dropped because the block-chained arena could not obtain another block.
+  uint32_t wordArenaDrops_ = 0;
+  static const char* wordAt(void* ctx, uint32_t index);
   // Refuses (and records once) a growth the largest free block cannot satisfy.
+  bool heapAllowsGrowth(size_t bytes);
   void pushWord(std::string_view word, EpdFontFamily::Style style, bool continues, bool noSpaceBefore = false,
                 bool isFocusSuffix = false);
   void replaceWord(size_t index, std::string_view word);
@@ -91,7 +93,7 @@ class ParsedText {
   size_t size() const { return wordOffsets.size(); }
   uint32_t tokenOffsetAt(const size_t index) const { return wordOffsets[index]; }
   uint16_t tokenLengthAt(const size_t index) const { return wordLengths[index]; }
-  size_t arenaSize() const { return wordArena.size(); }
+  size_t arenaSize() const { return wordArena.totalBytes(); }
   // Tokens dropped because a growth request could not be admitted (diagnostics).
   uint32_t tokenCapacityDrops() const { return tokenCapacityDrops_; }
   bool isEmpty() const { return wordOffsets.empty(); }

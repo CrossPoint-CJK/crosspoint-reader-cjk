@@ -12,8 +12,10 @@
 #include <HalStorage.h>
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
+#include <HeapTrace.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <OomSafeNet.h>
 #include <SPI.h>
 #include <WiFi.h>
 #include <builtinFonts/all.h>
@@ -343,8 +345,11 @@ void enterDeepSleep(bool fromTimeout = false) {
 
 void setupDisplayAndFonts(bool seamless = false) {
   display.begin(seamless);
+  HeapTrace::mark("disp-begin");
   renderer.begin();
+  HeapTrace::mark("renderer-begin");
   activityManager.begin();
+  HeapTrace::mark("activity-manager-begin");
   LOG_DBG("MAIN", "Display initialized");
 
   // Initialize font decompressor for compressed reader fonts
@@ -353,6 +358,7 @@ void setupDisplayAndFonts(bool seamless = false) {
   }
   fontCacheManager.setFontDecompressor(&fontDecompressor);
   renderer.setFontCacheManager(&fontCacheManager);
+  HeapTrace::mark("decompressor-init");
   renderer.insertFont(NOTOSERIF_14_FONT_ID, notoserif14FontFamily);
 #ifndef OMIT_FONTS
   renderer.insertFont(NOTOSERIF_12_FONT_ID, notoserif12FontFamily);
@@ -367,15 +373,33 @@ void setupDisplayAndFonts(bool seamless = false) {
   renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
   renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
   renderer.insertFont(SMALL_FONT_ID, smallFontFamily);
+  HeapTrace::mark("builtin-fonts");
 
   // Discover and load SD card fonts
   sdFontSystem.begin(renderer);
+  HeapTrace::mark("sdfont-begin");
 
   LOG_DBG("MAIN", "Fonts setup");
 }
 
+namespace {
+
+void releaseRebuildableCaches() {
+  // Glyph caches only: rebuildable from the installed font, never the framebuffer,
+  // never a page that is being deserialized.
+  FontManager::getInstance().releaseGlyphCaches();
+}
+
+}  // namespace
+
 void setup() {
   BoardConfig::holdPowerRails();
+  HeapTrace::mark("setup-begin");
+
+  // Hold a last-resort arena and register the rebuildable caches that a failed
+  // allocation may free before giving up.
+  OomSafeNet::reserve(7 * 1024);
+  OomSafeNet::addReclaimSource("glyphs", releaseRebuildableCaches);
 
   t1 = millis();
 
@@ -393,6 +417,7 @@ void setup() {
 #endif
 
   HalSystem::begin();
+  HeapTrace::mark("system-begin");
 
   // Read-and-clear so a panic later in setup() doesn't loop into silent reboot.
   // Bound the target range too — RTC_NOINIT memory is uninitialized on cold boot.
@@ -426,6 +451,7 @@ void setup() {
 
   // SD Card Initialization
   // We need 6 open files concurrently when parsing a new chapter
+  HeapTrace::mark("storage-before");
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
     setupDisplayAndFonts(isSilentReboot);
@@ -435,16 +461,24 @@ void setup() {
     return;
   }
 
+  HeapTrace::mark("storage-after");
+
   HalSystem::checkPanic();
+  HeapTrace::mark("panic-check");
 
   SETTINGS.loadFromFile();
   APP_STATE.loadFromFile();
   RECENT_BOOKS.loadFromFile();
+  HeapTrace::mark("stores-loaded");
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
+  HeapTrace::mark("i18n");
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
+  HeapTrace::mark("opds-loaded");
   UITheme::getInstance().reload();
+  HeapTrace::mark("theme");
   BLUETOOTH_PAGE_TURN.begin();
+  HeapTrace::mark("bluetooth");
   ButtonNavigator::setMappedInputManager(mappedInputManager);
 
   // Keep the CJK reader fallback/font settings and dark-mode image policy.
@@ -505,10 +539,14 @@ void setup() {
                                 ? BootResume::QuickResume
                                 : BootResume::Splash;
 
+  HeapTrace::mark("before-display-fonts");
   setupDisplayAndFonts(resume != BootResume::Splash);
+  HeapTrace::mark("after-display-fonts");
 
   FontManager::getInstance().scanFonts();
+  HeapTrace::mark("fonts-scanned");
   FontManager::getInstance().loadSettings();
+  HeapTrace::mark("font-settings");
   switch (resume) {
     case BootResume::Silent:
       // Splash skipped: the routing block below picks the target activity; the
@@ -618,6 +656,7 @@ void setup() {
     gpio.beginAsyncInput();
   }
   allowSleepAt = millis() + 2000;
+  HeapTrace::mark("setup-end");
 }
 
 void loop() {
