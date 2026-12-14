@@ -429,3 +429,29 @@ total 中位 4.3 s   MinFree 1344 B   MaxAlloc 3828 B   abort 1 次
 3. `ParsedText.cpp:159-177`：64 个断点上限在**健康堆也吞断点**（200 B 缓冲可装 66 个三字节汉字 / 65 个断点）。应按 `MAX_WORD_SIZE` 定容（例 256 项 = 512 B 栈），超限才退化。
 
 结论：T28 的准入覆盖面还不够，需与 T31（全局 OOM 安全网）一起收口后再上机验。
+## 重启 T26 前的验证前置：真正能验证增量预取的两条路（2026-12-14，dev-1）
+
+上一轮用 Python 写了一个「按固件规则合成帧缓冲」的模拟器当回归基线，被正确打回：它验证的是模拟器自己，`SdCardFont`/`prewarmStyle`/真实 framebuffer 一行都没跑，生产代码漏字不会让它失败。**不要再写第二个模拟器。**
+
+能验证增量预取（部分覆盖复用）的只有下面两条路，选一条或两条都做，按性价比排序：
+
+### A. 主机侧：编译真实 `SdCardFont.cpp` + shims + 真实 `.cpfont`（推荐，可进 CI）
+
+- 编译对象就是 `lib/EpdFont/SdCardFont.cpp` 本体，不复制逻辑。需要的 shims：`HalStorage`（`openFileForRead` 返回一个把文件读进内存的 `HalFile`：`seekSet`/`read`/`close`）、`Logging`（宏空实现）、`millis()`（可递增假时钟）、`Storage` 单例宏。`test/support/host_stubs/` 已有 `HalStorage.h`/`Logging.h` 骨架，需要补一个可读的 `HalFile`。
+- fixture：真实 `.cpfont`。仓库 `.gitignore` 当前全局排除 `*.cpfont`，要么在 `.gitignore` 里给 `test/` 开一条例外，要么把 fixture 以十六进制/压缩形式放进 JSON（T24 的 `test/run_glyph_bitmap_compression_probe.py` 已经会现场生成，可直接复用生成命令）。
+- 断言（这才是真正的等价性证明）：
+  1. 连续 N 页（第 1 页全量 → 第 2..N 页增量）后，`miniGlyphs[]`（width/height/advance/dataLength 与逐字节 bitmap）、`miniIntervals[]`（first/last/offset）、`miniBitmapUsed` 与「每页都走全量重建」的结果**逐字节相同**；
+  2. 用 shim 计数 `read()` 次数：增量页的字节数必须显著低于全量（第一页不得变差）；
+  3. 故障注入：把 `seekSet`/`read` 的某次调用改为失败，断言回退到全量重建且结果仍与全量一致（不缺字）；
+  4. 缺字页（含字体不覆盖的码点）与空白字形（`dataLength==0`）各一组。
+- 成本：一份 `HalFile` shim + `.cpfont` 入库策略，约半天；局限：不经过 `GfxRenderer`/framebuffer，测的是「喂给渲染器的数据」而不是像素。
+
+### B. 真机侧：截图比对 + A/B 计时（必须做一次，不能替代 A）
+
+- `test/run_sd_font_pixel_regression.py`：复位→开书→逐页 `CMD:INPUT:RIGHT:TAP`→`CMD:SCREENSHOT` 取真实 framebuffer 逐字节→sha256 → `test/sd_font_pixel_fixture.json`。串口分帧逻辑由 `test/run_serial_frame_framing_test.py` 离线验证（marker 保留、按长度读、只消费新行）。
+- 成本：每页 48 KB × 10（约 4.2 s/页 @115200）+ 烧写；依赖设备权限（USB 重枚举后 `/dev/ttyACM0` 会回到 `root:uucp 660`）、设备上必须是 `device_test`（`default` 构建没有 `ENABLE_SERIAL_INPUT_TEST`，`CMD:` 全部无响应）。
+- 局限：只能覆盖一本书的一段页、依赖当时的字号/主题/设置；真机 A/B 的 prewarm/total 中位数受其他 worker 同时构建影响，须独占跑。
+
+### 结论
+
+先做 A（能用 CI 盯住「增量结果 == 全量结果」和「读数变少」），再用 B 做一次真机像素确认与 A/B 计时。只有 B 能证明像素，只有 A 能证明「每页数据都正确」且能在合并前每次重跑。
