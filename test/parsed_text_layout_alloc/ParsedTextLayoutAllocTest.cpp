@@ -202,6 +202,19 @@ Delta prewarmDelta(const std::vector<std::string>& words, const bool hyphenation
 bool GfxRenderer::isSdCardFont(int) const { return g_sdFont; }
 void GfxRenderer::resetSdCardFontAdvances(int) const {}
 
+void GfxRenderer::ensureSdCardFontReady(int, const WordSource source, void* ctx, const uint32_t wordCount,
+                                        const bool includeHyphen, uint8_t) const {
+  if (source == nullptr) return;
+  g_receivedWords = wordCount;
+  g_receivedIncludeHyphen = includeHyphen;
+  g_codepointCount = 0;
+  for (uint32_t i = 0; i < wordCount; ++i) {
+    const char* word = source(ctx, i);
+    if (word == nullptr) return;
+    recordCodepoints(word);
+  }
+}
+
 void GfxRenderer::ensureSdCardFontReady(int, const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount,
                                         bool includeHyphen, uint8_t) const {
   g_receivedWords = wordCount;

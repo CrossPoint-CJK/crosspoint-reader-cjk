@@ -24,6 +24,7 @@ INCLUDES = [
 SOURCES = [
     TEST_DIR / "ParsedTextLayoutAllocTest.cpp",
     ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp",
+    ROOT / "lib" / "Epub" / "Epub" / "WordArena.cpp",
     ROOT / "lib" / "hal" / "HeapInventory.cpp",
     ROOT / "lib" / "Utf8" / "Utf8.cpp",
 ]
@@ -33,7 +34,7 @@ CONTRACTS = [
     (ROOT / "lib" / "EpdFont" / "SdCardFont.h",
      "int buildAdvanceTable(const char* wordArena, const uint32_t* wordOffsets, uint32_t wordCount, bool includeHyphen,"),
     (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp",
-     "renderer.ensureSdCardFontReady(fontId, wordArena.data(), wordOffsets.data(), static_cast<uint32_t>(size()),"),
+     "renderer.ensureSdCardFontReady(fontId, &ParsedText::wordAt, const_cast<ParsedText*>(this),"),
     # Pins the known per-token shaping cost this task does not change.
     (ROOT / "lib" / "GfxRenderer" / "GfxRenderer.cpp", "token.assign(start, p - start);"),
 ]
