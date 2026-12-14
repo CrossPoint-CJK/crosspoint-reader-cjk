@@ -18,11 +18,13 @@ INCLUDES = [
     ROOT / "lib" / "GfxRenderer",
     ROOT / "lib" / "Utf8",
     ROOT / "lib" / "MiniBidi",
+    ROOT / "lib" / "hal",
     ROOT / "lib",
 ]
 SOURCES = [
     TEST_DIR / "ParsedTextLayoutAllocTest.cpp",
     ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp",
+    ROOT / "lib" / "hal" / "HeapInventory.cpp",
     ROOT / "lib" / "Utf8" / "Utf8.cpp",
 ]
 CONTRACTS = [

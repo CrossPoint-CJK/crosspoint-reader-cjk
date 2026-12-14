@@ -1,5 +1,6 @@
 #pragma once
 #include <HalStorage.h>
+#include <HeapInventory.h>
 
 #include <algorithm>
 #include <string>
@@ -110,6 +111,7 @@ class Page {
     for (PageElement* element : elements) {
       element->~PageElement();
     }
+    HeapInventory::removePage();
   }
   Page(const Page&) = delete;
   Page& operator=(const Page&) = delete;
