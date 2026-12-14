@@ -266,29 +266,34 @@ bool isWordCharacter(uint32_t cp) {
 
 }  // namespace
 
+const char* ParsedText::wordAt(void* ctx, const uint32_t index) {
+  // Each word stays NUL-terminated inside its block, so the view's data pointer is a
+  // valid C string without ever building a flat buffer.
+  return static_cast<const ParsedText*>(ctx)->wordView(index).data();
+}
+
 void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Style style, const bool continues,
                           const bool noSpaceBefore, const bool isFocusSuffix) {
-  const size_t offset = wordArena.size();
-  const size_t arenaCapacityBefore = wordArena.capacity();
-  wordArena.insert(wordArena.end(), word.begin(), word.end());
-  wordArena.push_back('\0');
-  wordOffsets.push_back(static_cast<uint32_t>(offset));
+  uint32_t offset = 0;
+  if (!wordArena.append(word, offset)) {
+    ++wordArenaDrops_;
+    return;
+  }
+  wordOffsets.push_back(offset);
   wordLengths.push_back(static_cast<uint16_t>(word.size()));
   wordStyles.push_back(style);
   wordContinues.push_back(continues);
   wordNoSpaceBefore.push_back(noSpaceBefore);
   wordIsFocusSuffix.push_back(isFocusSuffix);
-  if (wordArena.capacity() != arenaCapacityBefore) {
-    HeapInventory::addParsedTextBytes(wordArena.capacity() - arenaCapacityBefore);
-  }
 }
 
 void ParsedText::replaceWord(const size_t index, const std::string_view word) {
-  const size_t offset = wordArena.size();
-  const size_t arenaCapacityBefore = wordArena.capacity();
-  wordArena.insert(wordArena.end(), word.begin(), word.end());
-  wordArena.push_back('\0');
-  wordOffsets[index] = static_cast<uint32_t>(offset);
+  uint32_t offset = 0;
+  if (!wordArena.append(word, offset)) {
+    ++wordArenaDrops_;
+    return;
+  }
+  wordOffsets[index] = offset;
   wordLengths[index] = static_cast<uint16_t>(word.size());
 }
 
@@ -303,60 +308,36 @@ void ParsedText::eraseFront(const size_t count) {
     wordContinues.clear();
     wordNoSpaceBefore.clear();
     wordIsFocusSuffix.clear();
-    std::vector<char>().swap(wordArena);
+    wordArena.clear();
     return;
   }
 
-  // Soft flushes consume the front of a long CJK paragraph. The token vectors were
-  // already erased below, but the flat text arena used to retain every consumed word,
-  // so a long incremental build grew by roughly one paragraph per flush and eventually
-  // starved page deserialization. For the normal parser path offsets are append-ordered;
-  // compact that suffix in place while retaining the existing allocation. If
-  // hyphenation has made offsets non-monotonic, keep the old safe behavior rather
-  // than risking a move over a still-live source range.
-  bool ordered = true;
-  size_t previousOffset = 0;
-  size_t compactedEnd = 0;
-  for (size_t i = count; i < totalWords; ++i) {
-    const size_t offset = wordOffsets[i];
-    const size_t end = offset + static_cast<size_t>(wordLengths[i]) + 1;
-    if (end > wordArena.size() || (i > count && offset < previousOffset)) {
-      ordered = false;
-      break;
+  // Soft flushes consume the front of a long CJK paragraph. The old flat arena compacted
+  // in place with memmove; a block-chained arena cannot move bytes between blocks, so the
+  // retained words are rebuilt into a fresh arena and swapped in only when every block was
+  // obtained. A failed rebuild keeps the previous arena intact and reports it instead of
+  // silently dropping words.
+  {
+    WordArena rebuilt;
+    std::vector<uint32_t> newOffsets;
+    newOffsets.reserve(totalWords - count);
+    bool rebuiltOk = true;
+    for (size_t i = count; i < totalWords; ++i) {
+      uint32_t offset = 0;
+      if (!rebuilt.append(wordView(i), offset)) {
+        rebuiltOk = false;
+        break;
+      }
+      newOffsets.push_back(offset);
     }
-    previousOffset = offset;
-    compactedEnd = std::max(compactedEnd, end);
-  }
-
-  if (ordered) {
-    const size_t sourceStart = wordOffsets[count];
-    if (sourceStart <= compactedEnd && sourceStart <= wordArena.size()) {
-      const size_t compactedSize = compactedEnd - sourceStart;
-      if (compactedSize > 0) {
-        std::memmove(wordArena.data(), wordArena.data() + sourceStart, compactedSize);
-        wordArena.resize(compactedSize);
-
-        // Keep the existing allocation in place: this path runs under the tight
-        // incremental-build heap budget, so asking vector for an exact-size copy
-        // could itself throw. The consumed bytes are gone from the logical arena;
-        // later appends reuse the retained capacity instead of growing forever.
-      } else {
-        std::vector<char>().swap(wordArena);
-      }
-      for (size_t i = count; i < totalWords; ++i) {
-        wordOffsets[i - count] = static_cast<uint32_t>(wordOffsets[i] - sourceStart);
-      }
-      wordOffsets.resize(totalWords - count);
+    if (rebuiltOk) {
+      wordArena = std::move(rebuilt);
+      for (size_t i = 0; i < newOffsets.size(); ++i) wordOffsets[i] = newOffsets[i];
+      wordOffsets.resize(newOffsets.size());
     } else {
-      ordered = false;
+      LOG_ERR("PTX", "eraseFront rebuild failed blocks=%u", static_cast<unsigned>(rebuilt.blockCount()));
+      wordOffsets.erase(wordOffsets.begin(), wordOffsets.begin() + count);
     }
-  }
-
-  if (!ordered) {
-    // Hyphenation can append replacement text and make offsets non-monotonic. Keep
-    // that uncommon path allocation-free and preserve its existing arena; the
-    // normal CJK soft-flush path above is monotonic and compacted.
-    wordOffsets.erase(wordOffsets.begin(), wordOffsets.begin() + count);
   }
   wordLengths.erase(wordLengths.begin(), wordLengths.begin() + count);
   wordStyles.erase(wordStyles.begin(), wordStyles.begin() + count);
@@ -620,8 +601,8 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
       styleMask |= static_cast<uint8_t>(1u << (static_cast<uint8_t>(s) & 0x03));
     }
     if (styleMask == 0) styleMask = 0x01;  // defensive: regular only
-    renderer.ensureSdCardFontReady(fontId, wordArena.data(), wordOffsets.data(), static_cast<uint32_t>(size()),
-                                   hyphenationEnabled, styleMask);
+    renderer.ensureSdCardFontReady(fontId, &ParsedText::wordAt, const_cast<ParsedText*>(this),
+                                   static_cast<uint32_t>(size()), hyphenationEnabled, styleMask);
   }
 
   const int pageWidth = viewportWidth;
@@ -934,10 +915,12 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   replaceWord(wordIndex, prefix);
 
   // Insert the remainder word (with matching style and continuation flag) directly after the prefix.
-  const size_t remainderOffset = wordArena.size();
-  wordArena.insert(wordArena.end(), remainder.begin(), remainder.end());
-  wordArena.push_back('\0');
-  wordOffsets.insert(wordOffsets.begin() + wordIndex + 1, static_cast<uint32_t>(remainderOffset));
+  uint32_t remainderOffset = 0;
+  if (!wordArena.append(remainder, remainderOffset)) {
+    ++wordArenaDrops_;
+    return false;
+  }
+  wordOffsets.insert(wordOffsets.begin() + wordIndex + 1, remainderOffset);
   wordLengths.insert(wordLengths.begin() + wordIndex + 1, static_cast<uint16_t>(remainder.size()));
   wordStyles.insert(wordStyles.begin() + wordIndex + 1, style);
   // The hyphen remainder is not a focus suffix - it starts fresh on the next line.

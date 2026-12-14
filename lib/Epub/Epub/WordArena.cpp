@@ -1,5 +1,7 @@
 #include "WordArena.h"
 
+#include <HeapInventory.h>
+
 #include <new>
 
 WordArena::~WordArena() {
@@ -9,7 +11,30 @@ WordArena::~WordArena() {
     delete[] block->data;
     delete block;
     block = next;
+    HeapInventory::removeParsedTextBytes(kBlockBytes);
   }
+}
+
+WordArena::WordArena(WordArena&& other) noexcept
+    : head_(other.head_), current_(other.current_), blockCount_(other.blockCount_), totalBytes_(other.totalBytes_) {
+  other.head_ = nullptr;
+  other.current_ = nullptr;
+  other.blockCount_ = 0;
+  other.totalBytes_ = 0;
+}
+
+WordArena& WordArena::operator=(WordArena&& other) noexcept {
+  if (this == &other) return *this;
+  clear();
+  head_ = other.head_;
+  current_ = other.current_;
+  blockCount_ = other.blockCount_;
+  totalBytes_ = other.totalBytes_;
+  other.head_ = nullptr;
+  other.current_ = nullptr;
+  other.blockCount_ = 0;
+  other.totalBytes_ = 0;
+  return *this;
 }
 
 bool WordArena::addBlock() {
@@ -21,6 +46,7 @@ bool WordArena::addBlock() {
     return false;
   }
   ++blockCount_;
+  HeapInventory::addParsedTextBytes(kBlockBytes);
   if (head_ == nullptr) {
     head_ = block;
   } else {

@@ -19,6 +19,8 @@ class WordArena {
 
   WordArena() = default;
   ~WordArena();
+  WordArena(WordArena&& other) noexcept;
+  WordArena& operator=(WordArena&& other) noexcept;
   WordArena(const WordArena&) = delete;
   WordArena& operator=(const WordArena&) = delete;
 

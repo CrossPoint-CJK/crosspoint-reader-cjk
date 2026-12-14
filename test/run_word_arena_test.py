@@ -11,6 +11,7 @@ TEST_DIR = ROOT / "test" / "word_arena"
 SOURCES = [
     TEST_DIR / "WordArenaTest.cpp",
     ROOT / "lib" / "Epub" / "Epub" / "WordArena.cpp",
+    ROOT / "lib" / "hal" / "HeapInventory.cpp",
 ]
 
 
@@ -37,6 +38,8 @@ def main() -> int:
                 "-Wextra",
                 "-Wno-mismatched-new-delete",
                 f"-I{ROOT / 'lib' / 'Epub' / 'Epub'}",
+                f"-I{ROOT / 'lib' / 'hal'}",
+                f"-I{ROOT / 'test' / 'support' / 'host_stubs'}",
                 *[str(path) for path in SOURCES],
                 "-o",
                 str(binary),
