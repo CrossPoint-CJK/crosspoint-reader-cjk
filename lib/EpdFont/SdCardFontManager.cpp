@@ -110,6 +110,27 @@ void SdCardFontManager::unloadAll(GfxRenderer& renderer) {
   loadedPointSize_ = 0;
 }
 
+bool SdCardFontManager::hasSize(const uint8_t pointSize) const {
+  for (const auto& lf : loaded_) {
+    if (lf.size == pointSize) return true;
+  }
+  return false;
+}
+
+bool SdCardFontManager::unloadExtraSize(GfxRenderer& renderer, const uint8_t pointSize) {
+  // Never drop the reader-size face: that is the one the current page renders with.
+  if (pointSize == 0 || pointSize == loadedPointSize_) return false;
+  for (auto it = loaded_.begin(); it != loaded_.end(); ++it) {
+    if (it->size != pointSize) continue;
+    // The caller detaches the fallback that points at this face before calling.
+    renderer.unregisterSdCardFont(it->fontId);
+    delete it->font;
+    loaded_.erase(it);
+    return true;
+  }
+  return false;
+}
+
 int SdCardFontManager::getFontId(const std::string& familyName) const {
   if (familyName != loadedFamilyName_ || loadedPointSize_ == 0) return 0;
   for (const auto& lf : loaded_) {
