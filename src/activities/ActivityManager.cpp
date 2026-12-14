@@ -125,6 +125,10 @@ void ActivityManager::renderTaskLoop() {
   }
 }
 
+// Reloading the two UI faces costs ~16 KB. Restoring them while the heap is still below this
+// puts the reader back into the allocation failures they were released to avoid.
+constexpr uint32_t kUiFaceRestoreMinFreeBytes = 40960;
+
 void ActivityManager::updateReaderUiGlyphCacheMode() {
   const bool readerFontMemoryNeeded = currentActivity && currentActivity->needsReaderFontMemory();
   LOG_DBG("ACT", "Reader font memory %s before UI cache update: free=%u max=%u",
@@ -136,10 +140,22 @@ void ActivityManager::updateReaderUiGlyphCacheMode() {
   // that runs without it simply leaves the faces as they are.
   if (RenderLock::peek()) {
     if (readerFontMemoryNeeded) {
-      sdFontSystem.releaseUiFacesForReading(renderer);
-    } else {
-      sdFontSystem.restoreUiFaces(renderer);
+      if (!uiFacesReleasedForReading) {
+        sdFontSystem.releaseUiFacesForReading(renderer);
+        uiFacesReleasedForReading = true;
+      }
+    } else if (uiFacesReleasedForReading) {
+      // Restoring reloads the 12pt/10pt faces; do it only when the heap can pay for it, so a
+      // still-tight reader never reloads them behind the reader's back.
+      if (ESP.getFreeHeap() >= kUiFaceRestoreMinFreeBytes) {
+        sdFontSystem.restoreUiFaces(renderer);
+        uiFacesReleasedForReading = false;
+      } else if (!uiFaceRestoreDeferred) {
+        uiFaceRestoreDeferred = true;
+        LOG_INF("ACT", "[SDFS] ui-face restore deferred free=%u", static_cast<unsigned>(ESP.getFreeHeap()));
+      }
     }
+    if (!uiFacesReleasedForReading) uiFaceRestoreDeferred = false;
   }
   LOG_DBG("ACT", "UI cache update complete: free=%u max=%u", static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()));
