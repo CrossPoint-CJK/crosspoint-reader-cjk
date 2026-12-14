@@ -21,6 +21,12 @@ constexpr uint32_t kMaxSlots = 16;
 // cannot supply it; never throws.
 const void* acquire(Kind kind, uint32_t count, const void* src, std::size_t entryBytes);
 
+// Takes ownership of an already-filled buffer: if an equal table is already shared it is
+// returned instead and `owned` stays with the caller (who must free it); otherwise `owned`
+// is stored in a slot and returned. Never copies when no match exists, so a large table is
+// not momentarily duplicated.
+const void* adopt(Kind kind, uint32_t count, void* owned, std::size_t entryBytes);
+
 // Drops one reference; the last user frees the bytes and clears the slot.
 void release(const void* table);
 
