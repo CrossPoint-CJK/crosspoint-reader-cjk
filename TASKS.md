@@ -555,3 +555,10 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - 跳过：`70b3b1a3`（reduce font download heap，10 文件/8 个 UU，冲突过大）。
 - 待做：`4663d177`（共享 SD 字体 interval 表——上游用 LXGWWenKai 4000 intervals × 12 B = 48 KB/份 × 3 个 UI 字号说明 CJK SD 字体会把 X4 撑爆；我们当前 NotoSansSC 只有 84 intervals 所以没暴露）。
 - 真机 `up1`/`up2`：`abort=0` ×2，渲染 22/24 与 21/24，中位 4588 / 4025ms，`prewarm_fail` 25 / 19，`MinFree` 208 / 160，`MaxAlloc_min` 756 / 308。
+
+## 上游 4663d177 共享 interval 表（2026-12-14，master，gate 6/6）
+
+- 9f6f55e7：`lib/EpdFont/SharedIntervals.{h,cpp}`，16 槽静态表，按 kind+count+entryBytes+memcmp 内容匹配，acquire/release 引用计数；主机 5 用例 `SHARED_INTERVALS_OK`（含同字节不同 kind 不合并的反证）。
+- 5c8972bd：接线——bmpIntervals/fullIntervals 载入走 staging + acquire，`freeStyleAll` 改为 release+置空（唯一释放路径），`clearCache` 不碰 interval。已知代价：staging 会多一份同尺寸临时缓冲（首次加载峰值未降）。
+- 真机 `si1`：`abort=0`，渲染 21/24，中位 4419ms，`prewarm_fail` 24，`MinFree 256 / MaxAlloc_min 1524`。
+- 未做：`clearCache`/卸载的主机用例（缺 SdCardFont 夹具）；staging 峰值可改为 acquire 接管缓冲（未做）。
