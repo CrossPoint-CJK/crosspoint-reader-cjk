@@ -14,6 +14,7 @@
 
 #include "AdvanceBuffer.h"
 #include "EpdFontFamily.h"
+#include "SharedIntervals.h"
 #include "SmallChunkArray.h"
 
 static_assert(sizeof(EpdGlyph) == 16, "EpdGlyph must be 16 bytes to match .cpfont file layout");
@@ -222,9 +223,10 @@ void SdCardFont::freeStyleMiniKern(PerStyle& s) {
 
 void SdCardFont::freeStyleAll(PerStyle& s) {
   freeStyleMiniData(s);
-  delete[] s.fullIntervals;
+  // Interval tables are shared by content; only the last user frees the bytes.
+  SharedIntervals::release(s.fullIntervals);
   s.fullIntervals = nullptr;
-  delete[] s.bmpIntervals;
+  SharedIntervals::release(s.bmpIntervals);
   s.bmpIntervals = nullptr;
   s.intervalsAreBmp16 = false;
   delete[] s.bmpCoverageData;
@@ -817,8 +819,11 @@ bool SdCardFont::load(const char* path) {
       }
       s.intervalsAreBmpCoverage = true;
     } else if (canUseBmp16) {
-      s.bmpIntervals = new (std::nothrow) PerStyle::BmpInterval16[s.header.intervalCount];
-      if (!s.bmpIntervals) {
+      // Read the compact table into a temporary, then hand it to the content-matched pool:
+      // the 8/10/12 pt faces of one family share a single copy instead of three.
+      std::unique_ptr<PerStyle::BmpInterval16[]> staging(new (std::nothrow)
+                                                             PerStyle::BmpInterval16[s.header.intervalCount]);
+      if (!staging) {
         LOG_ERR("SDCF", "Failed to allocate compact intervals for style %u", i);
         freeAll();
         return false;
@@ -829,20 +834,36 @@ bool SdCardFont::load(const char* path) {
           freeAll();
           return false;
         }
-        s.bmpIntervals[j] = {static_cast<uint16_t>(iv.first), static_cast<uint16_t>(iv.last),
-                             static_cast<uint16_t>(iv.offset)};
+        staging[j] = {static_cast<uint16_t>(iv.first), static_cast<uint16_t>(iv.last),
+                      static_cast<uint16_t>(iv.offset)};
+      }
+      const void* sharedBmp = SharedIntervals::acquire(SharedIntervals::Kind::Bmp, s.header.intervalCount,
+                                                       staging.get(), sizeof(PerStyle::BmpInterval16));
+      s.bmpIntervals = const_cast<PerStyle::BmpInterval16*>(static_cast<const PerStyle::BmpInterval16*>(sharedBmp));
+      if (!s.bmpIntervals) {
+        LOG_ERR("SDCF", "Failed to share compact intervals for style %u", i);
+        freeAll();
+        return false;
       }
       s.intervalsAreBmp16 = true;
     } else {
-      s.fullIntervals = new (std::nothrow) EpdUnicodeInterval[s.header.intervalCount];
-      if (!s.fullIntervals) {
+      std::unique_ptr<EpdUnicodeInterval[]> staging(new (std::nothrow) EpdUnicodeInterval[s.header.intervalCount]);
+      if (!staging) {
         LOG_ERR("SDCF", "Failed to allocate %u intervals for style %u", s.header.intervalCount, i);
         freeAll();
         return false;
       }
       size_t intervalsBytes = s.header.intervalCount * sizeof(EpdUnicodeInterval);
-      if (file.read(reinterpret_cast<uint8_t*>(s.fullIntervals), intervalsBytes) != static_cast<int>(intervalsBytes)) {
+      if (file.read(reinterpret_cast<uint8_t*>(staging.get()), intervalsBytes) != static_cast<int>(intervalsBytes)) {
         LOG_ERR("SDCF", "Failed to read intervals for style %u", i);
+        freeAll();
+        return false;
+      }
+      const void* sharedFull = SharedIntervals::acquire(SharedIntervals::Kind::Full, s.header.intervalCount,
+                                                        staging.get(), sizeof(EpdUnicodeInterval));
+      s.fullIntervals = const_cast<EpdUnicodeInterval*>(static_cast<const EpdUnicodeInterval*>(sharedFull));
+      if (!s.fullIntervals) {
+        LOG_ERR("SDCF", "Failed to share %u intervals for style %u", s.header.intervalCount, i);
         freeAll();
         return false;
       }
