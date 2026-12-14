@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Utf8.h>
+#include <esp_heap_caps.h>
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "TokenCapacityGuard.h"
 #include "hyphenation/Hyphenator.h"
 
 // Arduino.h (pulled in via Logging.h) defines a function-like macro word(...).
@@ -150,38 +152,39 @@ bool hasCjkBreakOpportunityBetween(const uint32_t leftCp, const uint32_t rightCp
   return true;
 }
 
-std::vector<size_t> cjkCharacterBreakByteOffsets(const std::string& text) {
-  struct CodepointBoundary {
-    uint32_t cp;
-    size_t endOffset;
-  };
+// A breakable CJK word can carry one break opportunity per codepoint, so the buffer is
+// sized from the longest word layout accepts (MAX_WORD_SIZE bytes) rather than from a
+// small constant: a healthy heap must never lose breaks. Growth here would throw on a
+// drained heap, and -fno-exceptions turns that into an abort.
+constexpr size_t MAX_WORD_SIZE = 768;
+constexpr size_t MAX_CJK_BREAK_OFFSETS = 256;
+static_assert(MAX_CJK_BREAK_OFFSETS * 3 <= MAX_WORD_SIZE, "break buffer must cover the longest word");
 
-  std::vector<CodepointBoundary> codepoints;
-  codepoints.reserve(text.size());
-  bool hasCjkBreakable = false;
-
+size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity) {
   const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
   const auto* const start = ptr;
+  bool hasCjkBreakable = false;
+  bool havePrevious = false;
+  uint32_t previousCp = 0;
+  uint16_t previousEnd = 0;
+  size_t count = 0;
+
   while (*ptr) {
     const uint32_t cp = utf8NextCodepoint(&ptr);
     if (cp == 0) break;
-    if (utf8IsCjkBreakable(cp)) {
-      hasCjkBreakable = true;
+    if (utf8IsCjkBreakable(cp)) hasCjkBreakable = true;
+    const size_t endOffset = static_cast<size_t>(ptr - start);
+    if (havePrevious && hasCjkBreakOpportunityBetween(previousCp, cp)) {
+      if (count == capacity) return 0;  // longer than the fixed buffer: degrade to no breaks
+      offsets[count++] = previousEnd;
     }
-    codepoints.push_back({cp, static_cast<size_t>(ptr - start)});
+    if (!havePrevious) havePrevious = true;
+    previousCp = cp;
+    previousEnd = static_cast<uint16_t>(endOffset);
   }
 
-  if (!hasCjkBreakable || codepoints.size() < 2) return {};
-
-  std::vector<size_t> allowedOffsets;
-  allowedOffsets.reserve(codepoints.size() - 1);
-  for (size_t i = 0; i + 1 < codepoints.size(); ++i) {
-    const uint32_t current = codepoints[i].cp;
-    const uint32_t next = codepoints[i + 1].cp;
-    if (!hasCjkBreakOpportunityBetween(current, next)) continue;
-    allowedOffsets.push_back(codepoints[i].endOffset);
-  }
-  return allowedOffsets;
+  if (!hasCjkBreakable) return 0;
+  return count;
 }
 
 int computeJustifyExtra(const int spareSpace, const size_t gapCount) {
@@ -265,8 +268,54 @@ bool isWordCharacter(uint32_t cp) {
 
 }  // namespace
 
+bool ParsedText::heapAllowsGrowth(const size_t bytes) {
+  if (TokenCapacityGuard::canAllocate(bytes, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) return true;
+  if (!tokenCapacityExhausted_) {
+    tokenCapacityExhausted_ = true;
+    LOG_ERR("PTX", "Heap growth refused: need=%u maxAlloc=%u free=%u tokens=%u", static_cast<unsigned>(bytes),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+  }
+  ++tokenCapacityDrops_;
+  return false;
+}
+
+// Admits the arena growth needed for `bytes` more characters, using the size that
+// vector::insert will actually request (size + bytes, plus the terminator the caller
+// appends), never a capacity-derived guess.
+bool ParsedText::admitsArenaGrowth(const size_t bytes) {
+  const size_t required = wordArena.size() + bytes;
+  if (required <= wordArena.capacity()) return true;
+  size_t growth = wordArena.capacity() > 0 ? wordArena.capacity() : required;
+  while (growth < required) growth *= 2;
+  return heapAllowsGrowth(growth);
+}
+
 void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Style style, const bool continues,
                           const bool noSpaceBefore, const bool isFocusSuffix) {
+  // Every growth happens here, including the single-token path that never calls
+  // ensureTokenCapacity(), so both the arena and the token vectors are admitted first.
+  if (wordOffsets.size() + 1 > wordOffsets.capacity()) {
+    size_t newCapacity = wordOffsets.capacity() < 16 ? 16 : wordOffsets.capacity() * 2;
+    if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) {
+      if (!tokenCapacityExhausted_) {
+        tokenCapacityExhausted_ = true;
+        LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
+                static_cast<unsigned>(TokenCapacityGuard::bytesFor(newCapacity)),
+                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+      }
+      ++tokenCapacityDrops_;
+      return;
+    }
+    wordOffsets.reserve(newCapacity);
+    wordLengths.reserve(newCapacity);
+    wordStyles.reserve(newCapacity);
+    wordContinues.reserve(newCapacity);
+    wordNoSpaceBefore.reserve(newCapacity);
+    wordIsFocusSuffix.reserve(newCapacity);
+  }
+  if (!admitsArenaGrowth(word.size() + 1)) return;
   const size_t offset = wordArena.size();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
@@ -279,6 +328,7 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
 }
 
 void ParsedText::replaceWord(const size_t index, const std::string_view word) {
+  if (!admitsArenaGrowth(word.size() + 1)) return;
   const size_t offset = wordArena.size();
   wordArena.insert(wordArena.end(), word.begin(), word.end());
   wordArena.push_back('\0');
@@ -367,6 +417,9 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
                          const bool attachToPrevious) {
   if (inputWord.empty()) return;
 
+  // The per-word copy and NFC composition allocate; on a drained heap that reserve is
+  // one bad_alloc away from abort, so drop this word instead of growing.
+  if (!heapAllowsGrowth(inputWord.size() * 2 + 32)) return;
   std::string word = utf8ComposeNfc(std::string(inputWord));
 
   // The device fonts carry no combining-mark positioning, so EPUB text stored in NFD
@@ -395,10 +448,13 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
     effectiveNoSpaceBefore = true;
   }
 
+  // Grow the six parallel token vectors only when the largest free block can hold all
+  // of them: reserve() throws bad_alloc on OOM and -fno-exceptions turns that into
+  // abort(). Returns false when the paragraph has to stop adding tokens instead.
   const auto ensureTokenCapacity = [&](const size_t additionalTokens) {
-    if (additionalTokens == 0) return;
+    if (additionalTokens == 0) return true;
     const size_t requiredSize = size() + additionalTokens;
-    if (wordOffsets.capacity() >= requiredSize) return;
+    if (wordOffsets.capacity() >= requiredSize) return true;
 
     size_t newCapacity = wordOffsets.capacity();
     if (newCapacity < 16) {
@@ -408,21 +464,38 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
       newCapacity *= 2;
     }
 
+    const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (!TokenCapacityGuard::canGrow(newCapacity, maxBlock)) {
+      [[maybe_unused]] const size_t requiredBytes = TokenCapacityGuard::bytesFor(newCapacity);
+      if (!tokenCapacityExhausted_) {
+        tokenCapacityExhausted_ = true;
+        LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
+                static_cast<unsigned>(requiredBytes), static_cast<unsigned>(maxBlock),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+      }
+      ++tokenCapacityDrops_;
+      return false;
+    }
+
     wordOffsets.reserve(newCapacity);
     wordLengths.reserve(newCapacity);
     wordStyles.reserve(newCapacity);
     wordContinues.reserve(newCapacity);
     wordNoSpaceBefore.reserve(newCapacity);
     wordIsFocusSuffix.reserve(newCapacity);
+    return true;
   };
 
-  if (auto breakOffsets = cjkCharacterBreakByteOffsets(word); !breakOffsets.empty()) {
+  uint16_t breakOffsets[MAX_CJK_BREAK_OFFSETS];
+  const size_t breakCount = cjkCharacterBreakByteOffsets(word, breakOffsets, MAX_CJK_BREAK_OFFSETS);
+  if (breakCount > 0) {
     // CJK-heavy paragraphs can push hundreds of tiny tokens quickly when CSS toggles
     // inline styles. Reserve once up front to avoid repeated vector growth reallocations.
-    ensureTokenCapacity(breakOffsets.size() + 1);
+    if (!ensureTokenCapacity(breakCount + 1)) return;
     bool firstToken = true;
     size_t tokenStart = 0;
-    for (const size_t breakOffset : breakOffsets) {
+    for (size_t breakIndex = 0; breakIndex < breakCount; ++breakIndex) {
+      const size_t breakOffset = breakOffsets[breakIndex];
       if (breakOffset <= tokenStart || breakOffset > word.size()) continue;
       pushToken(word.substr(tokenStart, breakOffset - tokenStart), firstToken ? effectiveAttachToPrevious : false,
                 firstToken ? effectiveNoSpaceBefore : true, false);
@@ -459,7 +532,7 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
   // --- FOCUS READING LOGIC BELOW ---
 
   // Worst case: a segment boundary on each byte (highly punctuated UTF-8 text).
-  ensureTokenCapacity(word.length());
+  if (!ensureTokenCapacity(word.length())) return;
 
   // Lambda helper to process and push individual sub-segments of the string
   // Use std::string_view to avoid heap allocations when slicing
@@ -919,11 +992,33 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     }
   }
 
+  // Every growth this split performs (arena, six token vectors, width vector) has to be
+  // admitted before the first mutation, or a refused allocation aborts the firmware
+  // halfway through the split. Refusing leaves the word unsplit: it stays on the page
+  // intact, which is the safe degradation.
+  if (wordOffsets.size() + 1 > wordOffsets.capacity()) {
+    size_t newCapacity = wordOffsets.capacity() < 16 ? 16 : wordOffsets.capacity() * 2;
+    if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) {
+      ++tokenCapacityDrops_;
+      return false;
+    }
+  }
+  if (wordWidths.size() + 1 > wordWidths.capacity() &&
+      !heapAllowsGrowth((wordWidths.capacity() > 0 ? wordWidths.capacity() : wordWidths.size() + 1) * 2 *
+                        sizeof(uint16_t))) {
+    ++tokenCapacityDrops_;
+    return false;
+  }
+
   // Split the word at the selected breakpoint and append a hyphen if required.
   std::string prefix = word.substr(0, chosenOffset);
   std::string remainder = word.substr(chosenOffset);
   if (chosenNeedsHyphen) {
     prefix.push_back('-');
+  }
+  if (!admitsArenaGrowth(prefix.size() + 1 + remainder.size() + 1)) {
+    ++tokenCapacityDrops_;
+    return false;
   }
   replaceWord(wordIndex, prefix);
 

@@ -32,6 +32,11 @@ class ParsedText {
   uint8_t wordSpacingPercent = 100;
   bool isNaturalAlign;
   bool hasRtlWord;
+  // Set once a token growth request could not be satisfied from the largest free
+  // block. The paragraph keeps its already-parsed tokens and drops the rest instead
+  // of letting std::vector reserve abort the firmware under -fno-exceptions.
+  bool tokenCapacityExhausted_ = false;
+  uint32_t tokenCapacityDrops_ = 0;
   std::vector<std::string> reorderedWordsScratch;
   std::vector<EpdFontFamily::Style> reorderedStylesScratch;
   std::vector<uint16_t> reorderedWidthsScratch;
@@ -41,6 +46,10 @@ class ParsedText {
   std::vector<uint16_t> visualOrderScratch;
 
   std::string_view wordView(size_t index) const { return {wordArena.data() + wordOffsets[index], wordLengths[index]}; }
+  bool heapAllowsGrowth(size_t bytes);
+  // Admits the arena growth for `bytes` more characters (size + bytes + terminator).
+  bool admitsArenaGrowth(size_t bytes);
+  // Refuses (and records once) a growth the largest free block cannot satisfy.
   void pushWord(std::string_view word, EpdFontFamily::Style style, bool continues, bool noSpaceBefore = false,
                 bool isFocusSuffix = false);
   void replaceWord(size_t index, std::string_view word);
@@ -80,6 +89,11 @@ class ParsedText {
   void setBlockStyle(const BlockStyle& blockStyle) { this->blockStyle = blockStyle; }
   BlockStyle& getBlockStyle() { return blockStyle; }
   size_t size() const { return wordOffsets.size(); }
+  uint32_t tokenOffsetAt(const size_t index) const { return wordOffsets[index]; }
+  uint16_t tokenLengthAt(const size_t index) const { return wordLengths[index]; }
+  size_t arenaSize() const { return wordArena.size(); }
+  // Tokens dropped because a growth request could not be admitted (diagnostics).
+  uint32_t tokenCapacityDrops() const { return tokenCapacityDrops_; }
   bool isEmpty() const { return wordOffsets.empty(); }
   void layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
                              const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
