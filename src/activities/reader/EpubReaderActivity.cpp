@@ -1819,6 +1819,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
                                         const int orientedMarginRight, const int orientedMarginBottom,
                                         const int orientedMarginLeft, const RenderLock& lock) {
   const auto t0 = millis();
+  HeapTrace::resetPage(static_cast<unsigned>(lastPaintedPage < 0 ? 0 : lastPaintedPage));
+  HeapTrace::stage("enter");
   const int fontId = SETTINGS.getReaderFontId();
 #if SDCF_OVERFLOW_INSTRUMENTATION
   // Overflow counters describe this render only. The guard emits the summary and
@@ -1922,6 +1924,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     }
   }
   const auto tPrewarm = millis();
+  HeapTrace::stage("prewarm");
   pagePrewarmFails_ = 0;
 
   const bool darkMode = renderer.isDarkMode();
@@ -2131,6 +2134,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       // differential page turn directly from it.
       renderer.cleanupGrayscaleWithFrameBuffer();
       const auto tEnd = millis();
+      HeapTrace::stage("exit");
+      HeapTrace::endPage();
 
       LOG_DBG("ERS",
               "Page render (tiled async): prewarm=%lums bw_render=%lums display=%lums gray_render=%lums "
@@ -2214,6 +2219,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
         const auto tCleanup = millis();
 
         const auto tEnd = millis();
+        HeapTrace::stage("exit");
+        HeapTrace::endPage();
         LOG_DBG("ERS",
                 "Page render (tiled): prewarm=%lums bw_render=%lums display=%lums gray_lsb=%lums "
                 "gray_msb=%lums gray_display=%lums cleanup=%lums total=%lums",
@@ -2230,6 +2237,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       if (!renderer.storeBwBuffer()) {
         LOG_ERR("ERS", "Failed to store BW buffer for grayscale render; skipping grayscale this page");
         const auto tEnd = millis();
+        HeapTrace::stage("exit");
+        HeapTrace::endPage();
         LOG_INF("PW", "page=%d prewarm_ms=%lu fails=%u render_ms=%lu free=%u max=%u", lastPaintedPage,
                 static_cast<unsigned long>(tPrewarm - t0), pagePrewarmFails_,
                 static_cast<unsigned long>(tEnd - tPrewarm), static_cast<unsigned>(ESP.getFreeHeap()),
@@ -2301,6 +2310,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       }
 
       const auto tEnd = millis();
+      HeapTrace::stage("exit");
+      HeapTrace::endPage();
       LOG_DBG("ERS",
               "Page render: prewarm=%lums bw_render=%lums display=%lums bw_store=%lums "
               "gray_lsb=%lums gray_msb=%lums gray_display=%lums bw_restore=%lums total=%lums",
@@ -2310,6 +2321,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       // No text AA and no images: BW frame already displayed above, no grayscale
       // to render, so no save/restore.
       const auto tEnd = millis();
+      HeapTrace::stage("exit");
+      HeapTrace::endPage();
       LOG_DBG("ERS", "Page render: prewarm=%lums bw_render=%lums display=%lums total=%lums", tPrewarm - t0,
               tBwRender - tPrewarm, tDisplay - tBwRender, tEnd - t0);
     }

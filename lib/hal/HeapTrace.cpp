@@ -7,6 +7,10 @@ namespace HeapTrace {
 namespace {
 
 constexpr size_t kLowHeapBytes = 4096;
+unsigned pageNumber = 0;
+size_t pageLowFree = static_cast<size_t>(-1);
+size_t pageLowMax = static_cast<size_t>(-1);
+size_t pageBiggestRequest = 0;
 bool summaryReported = false;
 
 }  // namespace
@@ -44,6 +48,36 @@ void summaryIfLow() {
 #else
   (void)freeBytes;
   (void)summaryReported;
+#endif
+}
+
+void resetPage(const unsigned page) {
+  pageNumber = page;
+  pageLowFree = static_cast<size_t>(-1);
+  pageLowMax = static_cast<size_t>(-1);
+  pageBiggestRequest = 0;
+}
+
+void stage(const char* name) {
+#ifdef ENABLE_SERIAL_LOG
+  const size_t freeBytes = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  const size_t maxBytes = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (freeBytes < pageLowFree) pageLowFree = freeBytes;
+  if (maxBytes < pageLowMax) pageLowMax = maxBytes;
+  LOG_INF("PEAK", "stage=%s free=%u max=%u", name, static_cast<unsigned>(freeBytes), static_cast<unsigned>(maxBytes));
+#else
+  (void)name;
+#endif
+}
+
+void noteRequest(const size_t bytes) {
+  if (bytes > pageBiggestRequest) pageBiggestRequest = bytes;
+}
+
+void endPage() {
+#ifdef ENABLE_SERIAL_LOG
+  LOG_INF("PEAK", "page=%u low_free=%u low_max=%u biggest_req=%u", pageNumber, static_cast<unsigned>(pageLowFree),
+          static_cast<unsigned>(pageLowMax), static_cast<unsigned>(pageBiggestRequest));
 #endif
 }
 
