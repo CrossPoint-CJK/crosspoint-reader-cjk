@@ -80,3 +80,4 @@ run_parsed_text_layout_budget_test.py
 run_text_block_chunked_ctor_test.py
 run_anchor_table_test.py
 run_page_image_arena_test.py
+run_bitmap_accessor_test.py
