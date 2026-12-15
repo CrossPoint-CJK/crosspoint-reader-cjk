@@ -211,7 +211,10 @@ void ChapterHtmlSlimParser::flushPendingAnchor() {
   }
 
   // Record deferred anchor after previous block is flushed (and any TOC page break)
-  anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+  if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
+    LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
+  }
+  pendingAnchorId.clear();
   pendingAnchorId.clear();
 }
 
@@ -353,7 +356,10 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   currentPageNextY = static_cast<int16_t>(currentPageNextY + ruleThickness + bottomSpacing);
 
   if (!pendingAnchorId.empty()) {
-    anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+    if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
+      LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
+    }
+    pendingAnchorId.clear();
     pendingAnchorId.clear();
   }
 }
@@ -1477,7 +1483,10 @@ bool ChapterHtmlSlimParser::finishParse() {
   if (currentTextBlock) {
     makePages();
     if (!pendingAnchorId.empty()) {
-      anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+      if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
+        LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
+      }
+      pendingAnchorId.clear();
       pendingAnchorId.clear();
     }
     completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
