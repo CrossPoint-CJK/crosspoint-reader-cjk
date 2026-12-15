@@ -562,3 +562,11 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - 5c8972bd：接线——bmpIntervals/fullIntervals 载入走 staging + acquire，`freeStyleAll` 改为 release+置空（唯一释放路径），`clearCache` 不碰 interval。已知代价：staging 会多一份同尺寸临时缓冲（首次加载峰值未降）。
 - 真机 `si1`：`abort=0`，渲染 21/24，中位 4419ms，`prewarm_fail` 24，`MinFree 256 / MaxAlloc_min 1524`。
 - 未做：`clearCache`/卸载的主机用例（缺 SdCardFont 夹具）；staging 峰值可改为 acquire 接管缓冲（未做）。
+
+## 512 B 全路径 + 首个 24/24（2026-12-14，master `deb72221`，gate 6/6）
+
+- `0c349c52`：`buildAdvanceTable` 的 staging 改用 `SmallChunkArray<AdvanceEntry,512>`，`mergeIntoAdvanceTable` 改为块链参数，最大单次请求 ~1 KB → 512 B。
+- `08cce15f`：`mappings` → `SmallChunkArray<CpIdx,512>`（`std::sort` 用迭代器）；`advanceTable_[MAX_STYLES]` 类型改为 `SmallChunkArray<AdvanceEntry,512>`，`mergeIntoAdvanceTable` 写新块链后 move 替换，`advanceTableLookup`/`hasAdvanceTable`/`getAdvance` 同步，`clearPersistentCache` 用 `reset()`；`SmallChunkArray` 增加 `reset` 与移动语义。
+- 真机 `stg1`：**`abort=0`、`renders=24/24`（首次全画完）**、中位 4465ms、`prewarm_fail 25`、`MinFree 272 / MaxAlloc_min 1268`。
+- 真机 `stg2`：`abort=1`、`renders=12/24`；崩点回到 `Page::deserialize → shared_ptr<TextBlock>` 控制块（`request=128 maxAlloc=84 free=644 depth=2`）。
+- 结果仍不稳定：同样固件两次一成一败；下一步是让 `TextBlock` 进页 arena（`Page::deserialize` 除 arena 块外零堆分配）。
