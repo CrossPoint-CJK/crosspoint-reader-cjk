@@ -623,3 +623,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `6f4d79e1`（dev-2）：行 scratch 与 `TextBlock` 分块构造；并找到 2928 B 请求的真因——`sizeof(ParsedText)` 里内联的 block 表，改为间接存储后 2928 → **420 B**。
 - 真机 `sz1`：`abort=1`、**渲染 20/24、中位 1881ms（当前最快）**、`prewarm_fail 9`、`MinFree 2764 / MaxAlloc_min 1012`。
 - 新崩点：`request=1056 maxAlloc=1012`，`std::__new_allocator<std::pair<int, FootnoteEntry>>` → `ChapterHtmlSlimParser.h:102 pendingFootnotes`（`FootnoteEntry` 128 B POD）。已派 dev-3 扫 `ChapterHtmlSlimParser`/`Page`/`Section`/`TextBlock` 里剩余扁平容器。
+
+## 脚注容器块链（2026-12-14，master，gate 6/6）
+
+- `6c58b400`（dev-3）：`pendingFootnotes`、`Page::footnotes`、`EpubReaderActivity::currentPageFootnotes` 改 `SmallChunkArray<...,512>`（push 失败记日志丢条目，不 abort）；`EpubReaderFootnotesActivity` 参数同步。
+- 真机两轮：`fc1` `abort=0` 17/24 中位 3660ms；`fc2` `abort=0` **23/24 中位 1878ms**，`MinFree 724 / MaxAlloc_min 2036`。
+- dev-3 的剩余清单里最危险项：`anchorData`（`vector<pair<string,uint16_t>>`，每章常驻、每项一次堆分配）——已派它改成块链 + 字符 arena 或单块文本 arena + 偏移表。
