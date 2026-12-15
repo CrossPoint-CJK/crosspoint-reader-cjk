@@ -153,7 +153,7 @@ Run runLayout(const std::vector<std::string>& words, const bool sdFont, const bo
   size_t blocks = 0;
   g_counting = true;
   text.layoutAndExtractLines(
-      renderer, /*fontId=*/1, 60000, [&blocks](std::shared_ptr<TextBlock>) { ++blocks; },
+      renderer, /*fontId=*/1, 60000, [&blocks](std::unique_ptr<TextBlock>) { ++blocks; },
       /*includeLastLine=*/false);
   g_counting = false;
   if (blocks != 0) {

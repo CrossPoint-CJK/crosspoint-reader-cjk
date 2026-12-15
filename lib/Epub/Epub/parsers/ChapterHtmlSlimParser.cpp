@@ -1213,7 +1213,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
                                         : self->viewportWidth;
     self->currentTextBlock->layoutAndExtractLines(
         self->renderer, self->fontId, effectiveWidth,
-        [self](const std::shared_ptr<TextBlock>& textBlock) { self->addLineToPage(textBlock); }, false,
+        [self](std::unique_ptr<TextBlock> textBlock) { self->addLineToPage(std::move(textBlock)); }, false,
         self->characterSpacing, self->wordSpacingPercent);
   }
 }
@@ -1507,7 +1507,7 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
   return finishParse();
 }
 
-void ChapterHtmlSlimParser::addLineToPage(std::shared_ptr<TextBlock> line) {
+void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
   const int lineHeight = renderer.getLineHeight(fontId, lineCompression);
 
   if (!currentPage) {
@@ -1535,7 +1535,7 @@ void ChapterHtmlSlimParser::addLineToPage(std::shared_ptr<TextBlock> line) {
 
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
-  if (currentPage->emplaceElement<PageLine>(line, xOffset, currentPageNextY) == nullptr) {
+  if (currentPage->emplaceElement<PageLine>(std::move(line), xOffset, currentPageNextY) == nullptr) {
     LOG_ERR("EHP", "OOM: PageLine arena");
     return;
   }
@@ -1571,7 +1571,7 @@ void ChapterHtmlSlimParser::makePages() {
 
   currentTextBlock->layoutAndExtractLines(
       renderer, fontId, effectiveWidth,
-      [this](const std::shared_ptr<TextBlock>& textBlock) { addLineToPage(textBlock); }, true, characterSpacing,
+      [this](std::unique_ptr<TextBlock> textBlock) { addLineToPage(std::move(textBlock)); }, true, characterSpacing,
       wordSpacingPercent);
 
   // Fallback: transfer any remaining pending footnotes to current page.
