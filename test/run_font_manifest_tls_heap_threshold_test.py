@@ -4,10 +4,11 @@ from pathlib import Path
 import sys
 
 source = Path("src/activities/settings/FontDownloadActivity.cpp").read_text()
-if "MIN_NETWORK_MAX_ALLOC_BYTES = 21492" not in source:
-    print("manifest guard does not use measured successful max-allocation threshold", file=sys.stderr)
+headroom = Path("src/network/NetHeadroom.h").read_text()
+if "NET_TLS_MIN_MAX_ALLOC_BYTES = 21492" not in headroom:
+    print("NetHeadroom does not use the measured successful max-allocation threshold", file=sys.stderr)
     raise SystemExit(1)
-if "ESP.getMaxAllocHeap() >= MIN_NETWORK_MAX_ALLOC_BYTES" not in source:
+if "ESP.getMaxAllocHeap() >= NET_TLS_MIN_MAX_ALLOC_BYTES" not in source:
     print("manifest guard does not apply the measured threshold", file=sys.stderr)
     raise SystemExit(1)
 print("FONT_MANIFEST_TLS_HEAP_THRESHOLD_OK")
