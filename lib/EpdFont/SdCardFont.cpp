@@ -1282,6 +1282,26 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   memset(&s.miniData, 0, sizeof(s.miniData));
   s.epdFont.data = &s.stubData;
 
+  // The interval and glyph tables are contiguous arrays, so the number of glyphs one
+  // prewarm can hold is bounded by the largest free block, not by the free total. Rather
+  // than fail the whole style (and fall back to per-glyph SD reads for every glyph), keep
+  // the glyphs that fit and let the rest come from the overflow path.
+  {
+    const size_t perGlyphBytes = sizeof(EpdUnicodeInterval) + sizeof(EpdGlyph);
+    const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    const size_t headroom = maxBlock > 1024 ? 1024 : maxBlock / 4;
+    const uint32_t maxGlyphs = static_cast<uint32_t>((maxBlock > headroom ? maxBlock - headroom : 0) / perGlyphBytes);
+    if (maxGlyphs > 0 && validCount > maxGlyphs) {
+      LOG_INF("PW", "mini capped glyphs=%u of %u maxAlloc=%u style=%u", static_cast<unsigned>(maxGlyphs),
+              static_cast<unsigned>(validCount), static_cast<unsigned>(maxBlock), static_cast<unsigned>(styleIdx));
+      validCount = maxGlyphs;
+      s.miniGlyphCount = 0;
+    } else if (maxGlyphs == 0) {
+      LOG_ERR("SDCF", "Failed to allocate mini intervals for style %u (no headroom)", styleIdx);
+      return PREWARM_FAILED;
+    }
+  }
+
   if (!ensureArrayCapacity(s.miniIntervals, s.miniIntervalCapacity, validCount)) {
     LOG_ERR("SDCF", "Failed to allocate mini intervals for style %u", styleIdx);
     return PREWARM_FAILED;
