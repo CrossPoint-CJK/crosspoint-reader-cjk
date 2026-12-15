@@ -1,11 +1,12 @@
 #pragma once
 
+#include <Epub/blocks/TextBlock.h>
+
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 class GfxRenderer;
-class TextBlock;
 
 namespace textsettings {
 
@@ -28,7 +29,7 @@ struct PreviewKey {
 
 // Cached engine preview lines + the key that produced them
 struct PreviewLayout {
-  std::vector<std::shared_ptr<TextBlock>> lines;
+  std::vector<std::unique_ptr<TextBlock>> lines;
   PreviewKey key;
 };
 

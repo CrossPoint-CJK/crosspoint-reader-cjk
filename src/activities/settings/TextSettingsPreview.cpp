@@ -54,7 +54,7 @@ void relayout(PreviewLayout& layout, const GfxRenderer& renderer, int fontId, in
 
   parsed.layoutAndExtractLines(
       renderer, fontId, static_cast<uint16_t>(textWidth),
-      [&layout](std::shared_ptr<TextBlock> line) { layout.lines.push_back(std::move(line)); }, true,
+      [&layout](std::unique_ptr<TextBlock> line) { layout.lines.push_back(std::move(line)); }, true,
       SETTINGS.getCharacterSpacing(), SETTINGS.wordSpacing);
 }
 
