@@ -694,3 +694,19 @@ dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:
 - `0a9014be`（dev-3）：mini bitmap → `SmallChunkArray<uint8_t,2048>`（单次 ≤2 KB），字形读取经 `miniBitmapScratch[512]`；`bitmapAt` 加 length，块内零拷贝、跨块 ≤512 拷 scratch、超限返回 nullptr 回退 overflow；修复 `memset(&s.miniData)` 清掉 resolver 的真 bug（改为 memset 后重装 `bitmapAt`/`bitmapCtx`）。
 - 真机 `mb1`：`Failed to allocate mini bitmap` 每页多次 → **2 次**；但 `abort=1`、渲染 7/24、中位 4644ms、`reclaim=2872`、`MinFree 348 / MaxAlloc_min 404`。
 - 剩余失败点：`Failed to allocate mini intervals`、`buildAdvanceTable: failed to allocate staging`（疑似第二处 staging）、`request=80 maxAlloc=40 depth=1`。已派 dev-3 一并块链化。
+
+## 全指标达标：24/24 页、abort=0、中位 ~1.1s（2026-12-14，master `c9d79cfc`，gate 6/6）
+
+- `c9d79cfc`（dev-3）：确认 `SharedIntervals`（字体全局区间表）与 `miniIntervals`（每页子集）是两回事；后者是扁平数组且被 `EpdFontData.intervals` 消费，块链化需新 accessor，故先做**按 maxAlloc 的“保多少算多少”前缀预载**（`[PW] mini capped glyphs=`），避免整个 style 失败。
+
+真机三轮（同书同脚本）：
+
+| 轮次 | abort | 渲染 | 中位 | prewarm_fail | MinFree | MaxAlloc_min | reclaim |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `mi1` | 0 | **24/24** | **1076ms** | **0** | 6524 | 6900 | 0 |
+| `mi2` | 0 | 14/24 | 3788ms | 5 | 192 | 628 | 147 |
+| `mi3` | 0 | **24/24** | **1102ms** | **0** | 4892 | 5364 | 3 |
+
+**截图验证**：`.pio/probe/mi3_ok.png` 显示完整清晰的中文正文（无花屏/缺字）。注意：**帧缓冲是 800×480 横屏布局**，按 480×800 解码会把内容剪切得像花屏——之前两次“花屏”误报都是解码方向错，不是渲染问题。
+
+对照起点（T28+T30）：`abort 1/轮、渲染 8/24、中位 4131ms、MaxAlloc_min 2548→曾塌到 4 B`。
