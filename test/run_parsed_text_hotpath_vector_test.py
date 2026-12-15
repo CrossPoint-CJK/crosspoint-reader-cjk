@@ -35,9 +35,11 @@ CONTRACTS = [
     (PARSED_H, "SmallChunkArray<uint8_t, 512> reorderedNoSpaceBeforeScratch;"),
     (PARSED_H, "SmallChunkArray<uint8_t, 512> reorderedFocusSuffixScratch;"),
     (PARSED_H, "SmallChunkArray<uint16_t, 512> visualOrderScratch;"),
-    (PARSED_H, "SmallChunkArray<std::string, 480> ownedLineTextScratch;"),
     (PARSED_H, "static_assert(sizeof(ParsedText) <= 512"),
     (PARSED_CPP, "TextBlockWords lineWords;"),
+    (PARSED_CPP, "SmallChunkArray<char, 512> lineTextPool;"),
+    (PARSED_CPP, "char sanitized[MAX_WORD_SIZE + 2];"),
+    (PARSED_CPP, "char prefixBuf[MAX_WORD_SIZE + 2];"),
     (PARSED_CPP, "TextBlockXPos lineXPos;"),
     (PARSED_CPP, "TextBlockWords outWords;"),
     (PARSED_CPP, "TextBlockFocusBoundary outBoundaries;"),
@@ -53,12 +55,18 @@ CONTRACTS = [
     (BIDI_H, "SmallChunkArray<uint16_t, 512>& visualOrder);"),
     (BIDI_CPP, "bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>& words"),
     (CHUNK_H, "T** table_ = nullptr;"),
+    (read("lib/Epub/Epub/hyphenation/Hyphenator.h"), "breakOffsets(std::string_view word, bool includeFallback"),
+    (read("lib/Epub/Epub/hyphenation/HyphenationCommon.h"), "collectCodepoints(std::string_view word)"),
 ]
 
 failures: list[str] = []
 for text, needle in CONTRACTS:
     if needle not in text:
         failures.append(f"missing contract: {needle}")
+
+for banned in ("ownedLineTextScratch", "std::string cleaned(word)", "std::string sanitized(word)"):
+    if banned in PARSED_H or banned in PARSED_CPP:
+        failures.append(f"hot-path string/pool must stay stack/block-chained: {banned}")
 
 for name, text in (("ParsedText.h", PARSED_H), ("ParsedText.cpp", PARSED_CPP)):
     declared = re.findall(r"std::vector<[^>]*>\s+(\w+)\s*;", text)

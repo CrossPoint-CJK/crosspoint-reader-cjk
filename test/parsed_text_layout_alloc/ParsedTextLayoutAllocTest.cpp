@@ -246,7 +246,7 @@ bool TextBlock::collectCodepoints(std::vector<uint32_t>&, size_t, const PageRend
 bool TextBlock::collectCodepoints(uint32_t*, size_t, size_t&, const PageRenderCancellation*) const { return false; }
 bool TextBlock::serialize(HalFile&) const { return false; }
 std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile&) { return nullptr; }
-std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string&, bool, bool) { return {}; }
+std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(std::string_view, bool, bool) { return {}; }
 namespace BidiUtils {
 bool startsWithRtl(const char*, int) { return false; }
 bool applyBidiVisual(const char*, std::string&, int) { return false; }
