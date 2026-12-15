@@ -49,12 +49,22 @@ class PageElement {
 
 // a line from a block element
 class PageLine final : public PageElement {
-  std::shared_ptr<TextBlock> block;
+  // Build path owns the block through a shared_ptr; the deserialization path places the
+  // TextBlock in the page arena instead, so loading a dense page costs no per-line heap
+  // allocation and no shared_ptr control block.
+  std::shared_ptr<TextBlock> ownedBlock;
+  const TextBlock* block = nullptr;
+  bool blockInArena = false;
 
  public:
   PageLine(std::shared_ptr<TextBlock> block, const int16_t xPos, const int16_t yPos)
-      : PageElement(xPos, yPos), block(std::move(block)) {}
-  const std::shared_ptr<TextBlock>& getBlock() const { return block; }
+      : PageElement(xPos, yPos), ownedBlock(std::move(block)), block(ownedBlock.get()) {}
+  PageLine(const TextBlock* arenaBlock, const int16_t xPos, const int16_t yPos)
+      : PageElement(xPos, yPos), block(arenaBlock), blockInArena(true) {}
+  ~PageLine() override {
+    if (blockInArena && block != nullptr) const_cast<TextBlock*>(block)->~TextBlock();
+  }
+  const TextBlock* getBlock() const { return block; }
   bool render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset,
               const PageRenderCancellation* cancellation = nullptr) override;
   bool serialize(HalFile& file) override;

@@ -54,18 +54,28 @@ bool PageLine::deserialize(HalFile& file, PageElementArena& arena, std::vector<P
   serialization::readPod(file, xPos);
   serialization::readPod(file, yPos);
 
-  auto tb = TextBlock::deserialize(file);
-  if (!tb) {
-    LOG_ERR("PGE", "Deserialization failed: null TextBlock");
+  // The TextBlock object lives in the page arena: one arena block instead of a heap
+  // allocation plus a shared_ptr control block per line, which is what failed at
+  // request=128 maxAlloc=84 on a dense page.
+  void* blockMemory = arena.take(sizeof(TextBlock), alignof(TextBlock));
+  if (blockMemory == nullptr) {
+    LOG_ERR("PGE", "Deserialization failed: could not allocate TextBlock");
+    return false;
+  }
+  TextBlock* tb = TextBlock::constructIn(blockMemory);
+  if (!TextBlock::deserializeInto(file, *tb)) {
+    tb->~TextBlock();
+    LOG_ERR("PGE", "Deserialization failed: bad TextBlock");
     return false;
   }
 
   void* memory = arena.take(sizeof(PageLine), alignof(PageLine));
   if (memory == nullptr) {
+    tb->~TextBlock();
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageLine");
     return false;
   }
-  out.push_back(new (memory) PageLine(std::move(tb), xPos, yPos));
+  out.push_back(new (memory) PageLine(tb, xPos, yPos));
   return true;
 }
 
