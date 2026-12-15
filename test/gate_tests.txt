@@ -82,3 +82,4 @@ run_anchor_table_test.py
 run_page_image_arena_test.py
 run_bitmap_accessor_test.py
 run_section_build_failure_test.py
+run_cover_pipeline_heap_test.py
