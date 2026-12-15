@@ -611,3 +611,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `7024ebf8`（dev-3）：`parseStep` 里 `XML_GetBuffer` 失败时 512/256 降档重试，成功继续，全失败才 Error；一节只打一行 fallback 日志。
 - 真机 `fb1`：`Failed during incremental section build` 从反复出现 → **0 次**；`abort=1`、渲染 10/24、中位 4131ms、`prewarm_fail 10`、`MinFree 2044 / MaxAlloc_min 1972`。
 - 新崩点：`std::vector<size_t> lineBreakIndices`（`ParsedText.cpp:672/679`）扩容要 688 B vs `maxAlloc=564`。已派 dev-2 扫 `ParsedText` 剩余 `std::vector`。
+
+## ParsedText 布局向量扫尾（2026-12-14，master，gate 6/6）
+
+- `4500464e`（dev-2）：`ParsedText` 布局路径向量扫到 512 B 块链 + 受控 reserve；新增 `run_parsed_text_hotpath_vector_test.py`、`run_parsed_text_layout_budget_test.py`。
+- 真机 `sw1`：`abort=1`、渲染 9/24、中位 3785ms、`prewarm_fail 9`、`MinFree 1320 / MaxAlloc_min 2164`。
+- 新崩点：`request=2928 maxAlloc=2548 free=9496`，`ChapterHtmlSlimParser.cpp:245 → :291`（`startNewTextBlock` / `addWord`），剩下三个扁平 scratch 向量：`reorderedWordsScratch`(vector<string>)、`reorderedStylesScratch`、`visualOrderScratch`（`ParsedText.h:60-67`）。已派 dev-2 连同 `TextBlock` 构造边界一起改。
