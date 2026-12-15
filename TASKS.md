@@ -629,3 +629,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `6c58b400`（dev-3）：`pendingFootnotes`、`Page::footnotes`、`EpubReaderActivity::currentPageFootnotes` 改 `SmallChunkArray<...,512>`（push 失败记日志丢条目，不 abort）；`EpubReaderFootnotesActivity` 参数同步。
 - 真机两轮：`fc1` `abort=0` 17/24 中位 3660ms；`fc2` `abort=0` **23/24 中位 1878ms**，`MinFree 724 / MaxAlloc_min 2036`。
 - dev-3 的剩余清单里最危险项：`anchorData`（`vector<pair<string,uint16_t>>`，每章常驻、每项一次堆分配）——已派它改成块链 + 字符 arena 或单块文本 arena + 偏移表。
+
+## anchorData 块链（2026-12-14，master，gate 6/6）
+
+- `2352a076`（dev-3）：新增 `AnchorTable`（`WordArena` 文本块链 + `SmallChunkArray<Entry,512>` 偏移表），`ChapterHtmlSlimParser` 的 `anchorData`/`getAnchors()` 改类型，3 处 push 改 add + 日志；`Section::findAnchorDuringBuild` 与写盘循环改索引访问；主机 `ANCHOR_TABLE_OK`（400 锚点逐字节对拍）。
+- 真机 `an1`：`abort=1`、渲染 12/24、中位 3867ms、`MinFree 1052 / MaxAlloc_min 1012`。
+- 新崩点：`request=128 maxAlloc=76 free=1208 depth=2`，`Page.cpp:79`（`PageImage::deserialize` 的 `shared_ptr<ImageBlock>` 控制块）——与当初 `PageLine` 同型。已派 dev-2 照搬 TextBlock 的 arena 做法。
