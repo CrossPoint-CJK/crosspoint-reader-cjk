@@ -1,5 +1,6 @@
 #include "Epub.h"
 
+#include <Arduino.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
@@ -8,6 +9,7 @@
 #include <Utf8.h>
 #include <ZipFile.h>
 
+#include "Epub/CoverPipelineHeap.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/TocNavParser.h"
@@ -658,6 +660,18 @@ std::string Epub::getThumbBmpPath(int height) const {
   return cachePath + "/thumb_v" + std::to_string(THUMB_BMP_CACHE_VERSION) + "_" + std::to_string(height) + ".bmp";
 }
 
+namespace {
+// Leaves a 0-byte thumb as a persistent "no thumbnail" marker: Home treats the file as
+// present and never retries the decode for this book.
+void writeNoThumbnailMarker(const std::string& path) {
+  Storage.remove(path.c_str());
+  HalFile marker;
+  if (Storage.openFileForWrite("EBP", path, marker)) {
+    marker.close();
+  }
+}
+}  // namespace
+
 bool Epub::generateThumbBmp(int height) const {
   // Already generated, return true
   if (Storage.exists(getThumbBmpPath(height).c_str())) {
@@ -673,6 +687,16 @@ bool Epub::generateThumbBmp(int height) const {
   if (coverImageHref.empty()) {
     LOG_DBG("EBP", "No known cover image for thumbnail");
   } else if (FsHelpers::hasJpgExtension(coverImageHref)) {
+    // Decide before touching the zip/SD: a decode that cannot fit only fragments the heap
+    // and leaves the thumbnail missing, so Home retries it on every entry (on device this
+    // was 13,952 free against the decoder's 53,248).
+    const size_t requiredBytes = JpegToBmpConverter::requiredHeapBytes();
+    if (!cover_pipeline::heapAllowsDecode(ESP.getFreeHeap(), requiredBytes)) {
+      LOG_ERR("EBP", "Skipping JPG cover thumbnail: heap %u < need %u; marking no-thumbnail",
+              static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(requiredBytes));
+      writeNoThumbnailMarker(getThumbBmpPath(height));
+      return false;
+    }
     LOG_DBG("EBP", "Generating thumb BMP from JPG cover image");
     const auto coverJpgTempPath = getCachePath() + "/.cover.jpg";
 
@@ -705,7 +729,9 @@ bool Epub::generateThumbBmp(int height) const {
 
     if (!success) {
       LOG_ERR("EBP", "Failed to generate thumb BMP from JPG cover image");
-      Storage.remove(getThumbBmpPath(height).c_str());
+      // Keep a no-thumbnail marker instead of deleting: deleting made every later Home
+      // entry retry the same decode and keep the heap pinned.
+      writeNoThumbnailMarker(getThumbBmpPath(height));
     }
     LOG_DBG("EBP", "Generated thumb BMP from JPG cover image, success: %s", success ? "yes" : "no");
     return success;
@@ -740,7 +766,7 @@ bool Epub::generateThumbBmp(int height) const {
 
     if (!success) {
       LOG_ERR("EBP", "Failed to generate thumb BMP from PNG cover image");
-      Storage.remove(getThumbBmpPath(height).c_str());
+      writeNoThumbnailMarker(getThumbBmpPath(height));
     }
     LOG_DBG("EBP", "Generated thumb BMP from PNG cover image, success: %s", success ? "yes" : "no");
     return success;
