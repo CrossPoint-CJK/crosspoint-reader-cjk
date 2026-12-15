@@ -591,3 +591,11 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - 真机 `peak2`：`abort=0`，渲染 13/24，中位 3899ms，`prewarm_fail 21`，`MinFree 1368 / MaxAlloc_min 1012`。
 - `[PEAK]` 完整链路（page 1）：`enter 36,532 → prewarm 44,652 → layout 25,272 → bitmap 25,272 → display 25,272 → exit 25,272`。
   **layout 一步吃掉 19.4 KB，且页结束后不返还（exit == layout）**；bitmap/display 不占增量。
+
+## wordWidths 分块 + 注册表瘦身 + 门禁统一（2026-12-14，master，gate 6/6）
+
+- `813cc85e`（dev-2）：`SmallChunkArray::insert/canAppendOne`；`wordWidths` → `SmallChunkArray<uint16_t,512>`，五个函数签名同步，假设 guard 改 `canAppendOne + heapAllowsGrowth(512)`。
+- `a99e6f09`（dev-4）：注册表瘦身——`SdCardFontFileInfo` 存文件名 `unique_ptr<char[]>` + 家族 root，`filePath()` 现场拼 160 B 缓冲；68 家族×5 文件常驻 22,952 → 17,766 B（省 5,186 B）。
+- `2693fdcf`（dev-4）：FontDownload 两处 32 KiB/21 KiB 门槛统一到 `NetHeadroom` 34000/21492，含反证测试。
+- 真机 `ww1`：`abort=1`、渲染 15/24、中位 4345ms、`prewarm_fail 16`、`MinFree 1336 / MaxAlloc_min 1524`。崩点：`request=580 maxAlloc=564 free=4348`，`ParsedText.cpp:337`（六个 token 向量仍是 `std::vector` / `vector<bool>` 倍增）。已派 dev-2 把这六个也换 `SmallChunkArray`。
+- `[PEAK]` 观察：`layout` 后 free 从 24,852 → 22,176 → 21,604 → 19,956 → 18,168（每页约 −1~2 KB，不返还）。
