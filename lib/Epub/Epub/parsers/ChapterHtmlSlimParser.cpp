@@ -348,14 +348,18 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   // Constructed straight in the page arena: the shared_ptr wrapper only added a
   // control-block allocation for a two-field element.
   if (currentPage->emplaceElement<PageHorizontalRule>(width, ruleThickness, xPos, currentPageNextY) == nullptr) {
-    LOG_ERR("EHP", "OOM: PageHorizontalRule arena");
+    LOG_ERR("EHP", "OOM: PageHorizontalRule arena free=%u max=%u",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return;
   }
   currentPageNextY = static_cast<int16_t>(currentPageNextY + ruleThickness + bottomSpacing);
 
   if (!pendingAnchorId.empty()) {
     if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
-      LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
+      LOG_ERR("EHP", "Could not store anchor (heap) free=%u max=%u; anchor dropped",
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     }
     pendingAnchorId.clear();
     pendingAnchorId.clear();
@@ -767,7 +771,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 // Constructed straight in the page arena: a shared-ownership wrapper
                 // only added a control-block allocation per image.
                 if (self->currentPage->emplaceElement<PageImage>(imageBlock, xPos, self->currentPageNextY) == nullptr) {
-                  LOG_ERR("EHP", "OOM: PageImage arena");
+                  LOG_ERR("EHP", "OOM: PageImage arena free=%u max=%u",
+                          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
                   return;
                 }
                 self->currentPageNextY += displayHeight + imageMarginBottom;
@@ -1549,7 +1555,9 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
   if (currentPage->emplaceElement<PageLine>(std::move(line), xOffset, currentPageNextY) == nullptr) {
-    LOG_ERR("EHP", "OOM: PageLine arena");
+    LOG_ERR("EHP", "OOM: PageLine arena free=%u max=%u",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return;
   }
   currentPageNextY += lineHeight;

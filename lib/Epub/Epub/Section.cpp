@@ -313,8 +313,11 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
 Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, const std::function<void()>& popupFn,
                                               const std::function<bool()>& cancelFn) {
   if (build_) {
-    failBuild(section_build::FailSite::StartActive);
-    return StartBuildResult::Failed;
+    // A build for this section is already running. A chapter switch or a deferred tick can
+    // reach here while the previous attempt is still active; failing would make the reader
+    // declare the book invalid, so keep the running build and report it as started.
+    LOG_INF("SCT", "startBuild: build already active for spine %d, keeping it", spineIndex);
+    return StartBuildResult::Started;
   }
   buildComplete_ = false;
   buildFailSite_ = section_build::FailSite::None;
@@ -421,7 +424,15 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
     }
   }
 
-  if (!Storage.openFileForWrite("SCT", binTmpPath(), file)) {
+  // A stale .part or an SD timing glitch can fail the first open; remove it and retry
+  // before giving up on the whole book.
+  bool binOpened = Storage.openFileForWrite("SCT", binTmpPath(), file);
+  for (int attempt = 0; !binOpened && attempt < 3; ++attempt) {
+    delay(20);
+    Storage.remove(binTmpPath().c_str());
+    binOpened = Storage.openFileForWrite("SCT", binTmpPath(), file);
+  }
+  if (!binOpened) {
     failBuild(section_build::FailSite::OpenTmpFile);
     if (!reusedHtml) Storage.remove(tmpHtmlPath.c_str());
     return StartBuildResult::Failed;
