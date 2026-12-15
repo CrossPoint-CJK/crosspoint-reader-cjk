@@ -4,6 +4,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -144,8 +145,9 @@ class Page {
     for (PageElement* element : elements) {
       element->~PageElement();
     }
-    std::size_t resident = sizeof(Page);
-    for (const PageElement* element : elements) resident += element->residentBytes();
+    const std::size_t resident = std::accumulate(
+        elements.begin(), elements.end(), sizeof(Page),
+        [](const std::size_t sum, const PageElement* element) { return sum + element->residentBytes(); });
     HeapInventory::removePageBytes(resident);
     HeapInventory::removePage();
   }
