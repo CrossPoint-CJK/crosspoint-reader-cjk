@@ -18,7 +18,7 @@ struct Resolver {
   int calls;
 };
 
-const std::uint8_t* resolve(void* ctx, const std::uint32_t offset) {
+const std::uint8_t* resolve(void* ctx, const std::uint32_t offset, const std::uint32_t) {
   auto* resolver = static_cast<Resolver*>(ctx);
   ++resolver->calls;
   return resolver->base + offset;
@@ -33,6 +33,7 @@ int main() {
   data.bitmap = bytes.data();
   EpdGlyph glyph{};
   glyph.dataOffset = 37;
+  glyph.dataLength = 8;
 
   // No resolver: plain pointer arithmetic, exactly as before.
   require(data.glyphBitmap(&glyph) == bytes.data() + 37, "without a resolver the accessor must be bitmap + offset");
@@ -41,7 +42,7 @@ int main() {
   // With a resolver: the accessor must ask it and return the same byte.
   Resolver resolver{bytes.data(), 0};
   data.bitmapAt = resolve;
-  data.glyphMissCtx = &resolver;
+  data.bitmapCtx = &resolver;
   require(data.glyphBitmap(&glyph) == bytes.data() + 37, "with a resolver the address must resolve identically");
   require(*data.glyphBitmap(&glyph) == bytes[37], "with a resolver the byte must be unchanged");
   require(resolver.calls == 2, "the resolver must be used for every lookup");

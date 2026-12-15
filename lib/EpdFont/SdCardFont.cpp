@@ -404,6 +404,23 @@ static uint8_t miniLookupKernClass(const EpdKernClassEntry* entries, uint16_t co
 // the mini versions together in applyKernLigaturePointers, so a codepoint not
 // on this page simply returns class 0 (no kerning), which was the pre-existing
 // behavior for any codepoint outside the kern classes.
+// Resolves one glyph's bytes inside the block-chained mini bitmap. A glyph that stays
+// inside its block is returned in place; one that spans two blocks is copied into the
+// per-style scratch (larger glyphs fall back to the overflow path, which reads from SD).
+const uint8_t* SdCardFont::resolveChunkedBitmap(void* ctx, const uint32_t offset, const uint32_t length) {
+  auto* style = static_cast<PerStyle*>(ctx);
+  if (style == nullptr || length == 0) return nullptr;
+  constexpr uint32_t kBlock = SmallChunkArray<uint8_t, 2048>::kElementsPerBlock;
+  const uint32_t blockIndex = offset / kBlock;
+  const uint32_t within = offset % kBlock;
+  const uint8_t* const block = style->miniBitmapChunks.blockData(blockIndex);
+  if (block == nullptr) return nullptr;
+  if (within + length <= kBlock) return block + within;
+  if (length > sizeof(style->miniBitmapScratch)) return nullptr;
+  for (uint32_t i = 0; i < length; ++i) style->miniBitmapScratch[i] = style->miniBitmapChunks[offset + i];
+  return style->miniBitmapScratch;
+}
+
 bool SdCardFont::buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, uint32_t cpCount) {
   const auto cancelled = [this] {
     if (!cancellationRequested(prewarmCancellationCallback_, prewarmCancellationContext_)) return false;
@@ -1371,10 +1388,18 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
         s.miniBitmapUsesCoverageArena = false;
       }
     }
-    if (!s.miniBitmapUsesCoverageArena && !ensureArrayCapacity(s.miniBitmap, s.miniBitmapCapacity, totalBitmapSize)) {
-      LOG_ERR("SDCF", "Failed to allocate mini bitmap (%u bytes) for style %u", totalBitmapSize, styleIdx);
-      freeStyleMiniData(s);
-      return PREWARM_FAILED;
+    if (!s.miniBitmapUsesCoverageArena) {
+      // Block-chained: a dense page needs tens of KB, which never fits as one run.
+      if (!s.miniBitmapChunks.resize(totalBitmapSize)) {
+        LOG_ERR("SDCF", "Failed to allocate mini bitmap (%u bytes in 2 KiB blocks) for style %u", totalBitmapSize,
+                styleIdx);
+        freeStyleMiniData(s);
+        return PREWARM_FAILED;
+      }
+      s.miniBitmap = nullptr;  // not contiguous; glyphBitmap() goes through the resolver
+      s.miniData.bitmapAt = &SdCardFont::resolveChunkedBitmap;
+      s.miniData.bitmapCtx = &s;
+      s.miniData.bitmap = s.miniBitmapScratch;  // non-null sentinel for glyphBitmap()
     }
     s.miniBitmapUsed = totalBitmapSize;  // underuse-hysteresis signal for resetStyleMiniData
 
@@ -1406,10 +1431,23 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
         }
         seekCount++;
       }
-      if (file.read(s.miniBitmap + miniBitmapOffset, glyph.dataLength) != static_cast<int>(glyph.dataLength)) {
+      // Chunked storage reads through a scratch copy; the coverage arena is contiguous.
+      if (!s.miniBitmapUsesCoverageArena && glyph.dataLength > sizeof(s.miniBitmapScratch)) {
+        LOG_ERR("SDCF", "Prewarm: glyph %u bytes exceed the scratch (%u) for style %u", glyph.dataLength,
+                static_cast<unsigned>(sizeof(s.miniBitmapScratch)), styleIdx);
+        freeStyleMiniData(s);
+        return PREWARM_FAILED;
+      }
+      uint8_t* const readInto = s.miniBitmapUsesCoverageArena ? (s.miniBitmap + miniBitmapOffset) : s.miniBitmapScratch;
+      if (file.read(readInto, glyph.dataLength) != static_cast<int>(glyph.dataLength)) {
         LOG_ERR("SDCF", "Prewarm: short bitmap read (style %u)", styleIdx);
         freeStyleMiniData(s);
         return PREWARM_FAILED;
+      }
+      if (!s.miniBitmapUsesCoverageArena) {
+        for (uint32_t byteIndex = 0; byteIndex < glyph.dataLength; ++byteIndex) {
+          s.miniBitmapChunks[miniBitmapOffset + byteIndex] = s.miniBitmapScratch[byteIndex];
+        }
       }
       lastBitmapEnd = fileOff + glyph.dataLength;
 
@@ -1439,7 +1477,14 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   s.miniMetadataOnly = metadataOnly;
   s.miniHysteresisPending = !metadataOnly;  // one hysteresis evaluation per rebuild
   memset(&s.miniData, 0, sizeof(s.miniData));
-  s.miniData.bitmap = s.miniBitmap;
+  if (!s.miniBitmapUsesCoverageArena && s.miniBitmapChunks.size() > 0) {
+    // Block-chained bitmap: install the resolver after the memset (which clears it).
+    s.miniData.bitmap = s.miniBitmapScratch;  // non-null sentinel for glyphBitmap()
+    s.miniData.bitmapAt = &SdCardFont::resolveChunkedBitmap;
+    s.miniData.bitmapCtx = &s;
+  } else {
+    s.miniData.bitmap = s.miniBitmap;
+  }
   s.miniData.glyph = s.miniGlyphs;
   s.miniData.intervals = s.miniIntervals;
   s.miniData.intervalCount = s.miniIntervalCount;
