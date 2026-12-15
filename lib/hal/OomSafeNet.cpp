@@ -27,6 +27,7 @@ unsigned depth = 0;
 unsigned reports = 0;
 std::size_t events_ = 0;
 std::size_t recoveredBytes_ = 0;
+bool reserveUsedLogged_ = false;
 
 void reportOnce([[maybe_unused]] const char* what, [[maybe_unused]] const std::size_t bytes) {
   ++reports;
@@ -116,6 +117,19 @@ bool releaseTier1() {
 
 }  // namespace
 
+bool rearmReservation() {
+  if (reservation != nullptr) return true;  // still held
+  if (!reservationSpent) return false;      // never reserved: nothing to rearm
+  if (depth != 0) return false;             // never allocate a reserve inside a critical section
+  reservation = allocator.allocate(reservationBytes);
+  if (reservation == nullptr) return false;
+  reservationSpent = false;
+  reserveUsedLogged_ = false;
+  return true;
+}
+
+std::size_t reservationSize() { return reservationBytes; }
+
 bool tryRelieve() {
   bool relieved = releaseTier1();
   // Tier 2: cache reclaim mutates shared state, so it may only run outside a
@@ -150,6 +164,13 @@ void* allocate(const std::size_t bytes) {
   // Tier1 is the one-shot boot reservation; only worth trying if tier2 made progress
   // or there are no reclaimable sources at all.
   if (releaseTier1()) {
+    // One line per page: the reserve is a page-level escape hatch, not a per-request one.
+    if (!reserveUsedLogged_) {
+      reserveUsedLogged_ = true;
+      LOG_ERR("OOM", "reserve used size=%u free=%u maxAlloc=%u site=operator-new",
+              static_cast<unsigned>(reservationBytes), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    }
     if (void* memory = allocator.allocate(bytes)) return memory;
   }
   return nullptr;

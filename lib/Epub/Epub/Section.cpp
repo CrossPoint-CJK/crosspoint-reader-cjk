@@ -945,6 +945,9 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
     return nullptr;
   }
   auto loaded = loadPageAt(page);
+  // Page boundary: the reserve may have been spent saving this page, so take it again for
+  // the next one (this point is rebuildable: a failed rearm just leaves less headroom).
+  OomSafeNet::rearmReservation();
   if (firstLoad) {
     firstLoad = false;
     HeapTrace::mark("section-first-load");

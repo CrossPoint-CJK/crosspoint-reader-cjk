@@ -57,6 +57,11 @@ bool reserve(std::size_t bytes);
 void releaseReservation();
 bool hasReservation();
 
+// Re-takes the reservation after it was spent, so the next page has the same last-resort
+// headroom. Callers: page-boundary points that are known to be rebuildable (layout end).
+bool rearmReservation();
+std::size_t reservationSize();
+
 // Tier2: rebuildable caches, called repeatedly across the firmware lifetime (each
 // pass calls every source once). Never framebuffer, never an object under
 // deserialization, never anything reachable while a lock is held.
