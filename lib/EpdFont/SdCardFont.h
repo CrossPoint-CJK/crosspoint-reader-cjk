@@ -246,7 +246,14 @@ class SdCardFont {
     EpdFontData miniData{};
     EpdUnicodeInterval* miniIntervals = nullptr;
     EpdGlyph* miniGlyphs = nullptr;
+    // Mini bitmap storage. It used to be one flat buffer, which needed 32-39 KB
+    // contiguous for a dense page while the device's largest free block was ~5 KB. It is
+    // now block-chained; `miniBitmap` stays for the coverage-arena case, which is already
+    // contiguous inside the coverage allocation.
     uint8_t* miniBitmap = nullptr;
+    SmallChunkArray<uint8_t, 2048> miniBitmapChunks;
+    // Copy target for a glyph whose bytes span two blocks (see resolveChunkedBitmap).
+    uint8_t miniBitmapScratch[512] = {};
     uint32_t miniIntervalCount = 0;
     uint32_t miniGlyphCount = 0;
     uint32_t miniIntervalCapacity = 0;
@@ -405,6 +412,7 @@ class SdCardFont {
   void freeStyleMiniKern(PerStyle& s);
   bool loadStyleKernLigatureData(PerStyle& s);
   bool buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, uint32_t cpCount);
+  static const uint8_t* resolveChunkedBitmap(void* ctx, uint32_t offset, uint32_t length);
   void applyKernLigaturePointers(PerStyle& s, EpdFontData& data) const;
   void applyGlyphMissCallback(uint8_t styleIdx);
   int32_t findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) const;

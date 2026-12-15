@@ -75,6 +75,10 @@ bool FontDecompressor::decompressGroup(const EpdFontData* fontData, uint16_t gro
 
   const uint32_t tDecomp = millis();
   inflateReader.init(false);
+  // Precondition: compressed groups only exist on built-in fonts, whose bitmap is a
+  // single contiguous image. SD card fonts have no groups and their block-chained mini
+  // bitmap is reached through EpdFontData::glyphBitmap() instead, so this source never
+  // spans blocks.
   inflateReader.setSource(&fontData->bitmap[group.compressedOffset], group.compressedSize);
   if (!inflateReader.read(outBuf, outSize)) {
     stats.decompressTimeMs += millis() - tDecomp;
