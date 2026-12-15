@@ -659,3 +659,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `8acc8576`（dev-3）：`endScanAndPrewarm` 每页打 `[PW] scan end result/reason(ok|no-font|prewarm-failed|cancel|empty-scan)/glyphs/maxAlloc`；`SdCardFont::prewarm(const char*)` 的每页 ~1 KB codepoints 缓冲改为复用 `advanceScratch_`。
 - 真机 `pr1`：`abort=0`、**中位 1872ms（当前最快）**、渲染 12/24、`prewarm_fail 5`、`MinFree 316 / MaxAlloc_min 1524`；`overflow` 统计从 220 reads/2085ms seek 降到 11~17 reads/7~14ms seek；快页 52~99ms、慢页 1.6~3.6s。
 - 新发现：**24 页中 20 页 `reason=empty-scan glyphs=0`**——扫描阶段没采到码点，prewarm 直接不做。已派 dev-3 查原因（命中缓存不再登记 / 开关未开 / 时序错）。
+
+## scan 归因打点（2026-12-14，master，gate 6/6）
+
+- `b743883d`（dev-3）：查清扫描期 `renderText` 只登记不绘制（`GfxRenderer.cpp:1346`），`recordText` 按字体分流到 `sdScan_`/`scanGroups_`；`[PW] scan end` 增加 `toSd/toGroups`。
+- 真机 `sc1`：empty-scan 页 `toSd=0 toGroups=0`（**根本没有文本流经扫描**）；`prewarm-failed` 页 `toSd=194~196 glyphs=108~136`（登记了但 prewarm 失败）。
+- `abort=1`、渲染 13/24、中位 4447ms、`MinFree 1288 / MaxAlloc_min 1076`；崩点 `request=128 maxAlloc=108 depth=2` = `Page::elements`（`std::vector<PageElement*>`，32 指针）扩容。已派 dev-2 改 `SmallChunkArray<PageElement*,512>`。
