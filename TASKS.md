@@ -641,3 +641,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `f9e311fc`（dev-2）：`ImageBlock` 反序列化改走页 arena，构建路径的 `shared_ptr` 包装去掉；主机 `run_page_image_arena_test.py`。
 - 真机 `im1`：`abort=1`、渲染 7/24、`MinFree 1740 / MaxAlloc_min 1012`。
 - 新崩点：`request=80 maxAlloc=76`，`std::_Sp_counted_ptr_inplace<TextBlock>` —— **构建路径**的 `ParsedText.cpp` `make_shared<TextBlock>`（两处）。已派 dev-2 把 `processLine` 回调整链改成 `unique_ptr<TextBlock>`，彻底去掉 `shared_ptr<TextBlock>`。
+
+## TextBlock 全链路去 shared_ptr（2026-12-14，master，gate 6/6）
+
+- `a71b2426`（dev-2）：`processLine`/`PageLine`/`TextSettingsPreview` 改用 `unique_ptr<TextBlock>`，全仓库 `shared_ptr<TextBlock>` 归零。
+- 真机 `uq1`：`abort=0`、渲染 23/24、中位 3667ms、`MinFree 1632 / MaxAlloc_min 2804`；`uq2`：`abort=1`。
+- 新崩点：`request=128 maxAlloc=116`，`ParsedText.cpp:1463 → ChapterHtmlSlimParser.cpp:1542`；根因是 `extractLine` 里 soft-hyphen 分支的每词 `std::string cleaned(word)`。已派 dev-2 改栈缓冲 + 清剩余热路径 `std::string`。
