@@ -191,8 +191,8 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
   return true;
 }
 
-bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,
-                            std::vector<uint16_t>& visualOrder) {
+bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>& words, bool paragraphIsRtl,
+                            SmallChunkArray<uint16_t, 512>& visualOrder) {
   visualOrder.clear();
   const size_t nWords = words.size();
   if (nWords <= 1 || nWords > BIDI_MAX_LINE) return false;
@@ -205,8 +205,10 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
   bool truncated = false;
 
   for (size_t w = 0; w < nWords && !truncated; w++) {
-    auto* p = reinterpret_cast<const unsigned char*>(words[w].c_str());
-    while (*p) {
+    const std::string_view word = words[w];
+    const auto* p = reinterpret_cast<const unsigned char*>(word.data());
+    const auto* const end = p + word.size();
+    while (p < end) {
       if (count >= BIDI_MAX_LINE) {
         truncated = true;
         break;
@@ -248,9 +250,12 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
   // Actually, UAX#9 rule L1/L2 says purely LTR in RTL para stays as is (identity).
   // Purely RTL line: just reverse the words.
   if (!hasL && hasR && paragraphIsRtl) {
-    visualOrder.reserve(nWords);
+    if (!visualOrder.reserve(nWords)) return false;
     for (int i = static_cast<int>(nWords) - 1; i >= 0; i--) {
-      visualOrder.push_back(static_cast<uint16_t>(i));
+      if (!visualOrder.push_back(static_cast<uint16_t>(i))) {
+        visualOrder.clear();
+        return false;
+      }
     }
     return true;
   }
@@ -261,9 +266,12 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
     }
     // Pure LTR in RTL paragraph: no word reordering, but must use the
     // willReorder (left-to-right) positioning path, not the RTL right-to-left path.
-    visualOrder.reserve(nWords);
+    if (!visualOrder.reserve(nWords)) return false;
     for (size_t i = 0; i < nWords; i++) {
-      visualOrder.push_back(static_cast<uint16_t>(i));
+      if (!visualOrder.push_back(static_cast<uint16_t>(i))) {
+        visualOrder.clear();
+        return false;
+      }
     }
     return true;
   }
@@ -290,7 +298,7 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
     }
   }
 
-  visualOrder.reserve(nWords);
+  if (!visualOrder.reserve(nWords)) return false;
   for (int i = 0; i < count; i++) {
     const uint16_t w = line[i].index;
     if (w >= nWords) continue;
@@ -301,7 +309,10 @@ bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragrap
       return false;
     }
     if (anchor == static_cast<uint16_t>(i)) {
-      visualOrder.push_back(w);
+      if (!visualOrder.push_back(w)) {
+        visualOrder.clear();
+        return false;
+      }
     }
   }
 

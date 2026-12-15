@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""ParsedText's hot path must not grow flat std::vector buffers.
+"""ParsedText must have no flat std::vector storage left on its layout path.
 
-The device heap cannot supply a >512 B contiguous block while laying out a dense
-paragraph, so every paragraph- or line-sized container in ParsedText is either a
-SmallChunkArray (512 B blocks) or a flat vector whose single reserve() is admitted
-through heapAllowsGrowth() before TextBlock/BidiUtils consume it. This script scans
-the real sources: an unlisted std::vector declaration, a missing admission, or a
-chunked type that silently reverted to std::vector fails the check.
+Every line/paragraph container lives in SmallChunkArray 512 B blocks, and TextBlock
+gained a chunked-column constructor that flattens the same way as its vector overload.
+This scan pins those types, the chunked TextBlock/BidiUtils boundary, and the tiny
+SmallChunkArray object layout (an inline 64-pointer table made sizeof(ParsedText) a
+2928 B allocation), and rejects any std::vector variable declaration in ParsedText.
 """
 
 from pathlib import Path
@@ -14,67 +13,60 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADER = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.h").read_text(encoding="utf-8")
-SOURCE = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp").read_text(encoding="utf-8")
 
-# Flat vectors allowed only at the TextBlock / BidiUtils boundary, where their reserve()
-# must be preceded by a heapAllowsGrowth() admission.
-FLAT_ALLOWLIST = {
-    "reorderedWordsScratch",
-    "reorderedStylesScratch",
-    "visualOrderScratch",
-    "lineWords",
-    "lineWordStyles",
-    "lineXPos",
-    "outWords",
-    "outXPos",
-    "outStyles",
-    "outBoundaries",
-    "outSuffixX",
-}
 
-# Paragraph- and line-sized containers that must stay block-chained.
-CHUNKED_CONTRACTS = [
-    (HEADER, "using LineBreaks = SmallChunkArray<size_t, 512>;"),
-    (HEADER, "SmallChunkArray<uint16_t, 512> reorderedWidthsScratch;"),
-    (HEADER, "SmallChunkArray<uint8_t, 512> reorderedContinuesScratch;"),
-    (HEADER, "SmallChunkArray<uint8_t, 512> reorderedNoSpaceBeforeScratch;"),
-    (HEADER, "SmallChunkArray<uint8_t, 512> reorderedFocusSuffixScratch;"),
-    (SOURCE, "SmallChunkArray<int, 512> dp;"),
-    (SOURCE, "SmallChunkArray<size_t, 512> ans;"),
-    (SOURCE, "SmallChunkArray<uint32_t, 512> newOffsets;"),
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+PARSED_H = read("lib/Epub/Epub/ParsedText.h")
+PARSED_CPP = read("lib/Epub/Epub/ParsedText.cpp")
+TEXTBLOCK_H = read("lib/Epub/Epub/blocks/TextBlock.h")
+TEXTBLOCK_CPP = read("lib/Epub/Epub/blocks/TextBlock.cpp")
+BIDI_H = read("lib/MiniBidi/BidiUtils.h")
+BIDI_CPP = read("lib/MiniBidi/BidiUtils.cpp")
+CHUNK_H = read("lib/EpdFont/SmallChunkArray.h")
+
+CONTRACTS = [
+    (PARSED_H, "TextBlockWords reorderedWordsScratch;"),
+    (PARSED_H, "TextBlockStyles reorderedStylesScratch;"),
+    (PARSED_H, "SmallChunkArray<uint16_t, 512> reorderedWidthsScratch;"),
+    (PARSED_H, "SmallChunkArray<uint8_t, 512> reorderedContinuesScratch;"),
+    (PARSED_H, "SmallChunkArray<uint8_t, 512> reorderedNoSpaceBeforeScratch;"),
+    (PARSED_H, "SmallChunkArray<uint8_t, 512> reorderedFocusSuffixScratch;"),
+    (PARSED_H, "SmallChunkArray<uint16_t, 512> visualOrderScratch;"),
+    (PARSED_H, "SmallChunkArray<std::string, 480> ownedLineTextScratch;"),
+    (PARSED_H, "static_assert(sizeof(ParsedText) <= 512"),
+    (PARSED_CPP, "TextBlockWords lineWords;"),
+    (PARSED_CPP, "TextBlockXPos lineXPos;"),
+    (PARSED_CPP, "TextBlockWords outWords;"),
+    (PARSED_CPP, "TextBlockFocusBoundary outBoundaries;"),
+    (TEXTBLOCK_H, "using TextBlockWords = SmallChunkArray<std::string_view, 512>;"),
+    (TEXTBLOCK_H, "using TextBlockXPos = SmallChunkArray<int16_t, 512>;"),
+    (TEXTBLOCK_H, "using TextBlockStyles = SmallChunkArray<EpdFontFamily::Style, 512>;"),
+    (TEXTBLOCK_H, "using TextBlockFocusBoundary = SmallChunkArray<uint8_t, 512>;"),
+    (TEXTBLOCK_H, "using TextBlockFocusSuffixX = SmallChunkArray<uint16_t, 512>;"),
+    (TEXTBLOCK_H, "explicit TextBlock(const std::vector<std::string>& words"),
+    (TEXTBLOCK_H, "explicit TextBlock(const TextBlockWords& words"),
+    (TEXTBLOCK_CPP, "flatten(words, wordXpos, wordStyles, focusBoundary, focusSuffixX);"),
+    (BIDI_H, "bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>& words"),
+    (BIDI_H, "SmallChunkArray<uint16_t, 512>& visualOrder);"),
+    (BIDI_CPP, "bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>& words"),
+    (CHUNK_H, "T** table_ = nullptr;"),
 ]
 
 failures: list[str] = []
-
-for text, needle in CHUNKED_CONTRACTS:
+for text, needle in CONTRACTS:
     if needle not in text:
-        failures.append(f"missing chunked contract: {needle}")
+        failures.append(f"missing contract: {needle}")
 
-decl_re = re.compile(r"std::vector<[^>]*>\s+(\w+)\s*;")
-declared = set(decl_re.findall(HEADER)) | set(decl_re.findall(SOURCE))
-extra = declared - FLAT_ALLOWLIST
-if extra:
-    failures.append(f"unexpected flat std::vector declaration(s) in ParsedText: {sorted(extra)}")
-missing = FLAT_ALLOWLIST - declared
-if missing:
-    failures.append(f"expected boundary std::vector no longer declared: {sorted(missing)}")
+for name, text in (("ParsedText.h", PARSED_H), ("ParsedText.cpp", PARSED_CPP)):
+    declared = re.findall(r"std::vector<[^>]*>\s+(\w+)\s*;", text)
+    if declared:
+        failures.append(f"{name}: flat std::vector declaration(s) must stay chunked: {declared}")
 
-source_lines = SOURCE.splitlines()
-for name in sorted(declared & FLAT_ALLOWLIST):
-    reserve_lines = [i for i, line in enumerate(source_lines) if f"{name}.reserve(" in line]
-    if not reserve_lines:
-        failures.append(f"{name}: no reserve() found in ParsedText.cpp")
-        continue
-    for index in reserve_lines:
-        window = "\n".join(source_lines[max(0, index - 20) : index + 1])
-        if "heapAllowsGrowth(" not in window:
-            failures.append(f"{name}: reserve() at ParsedText.cpp:{index + 1} has no heapAllowsGrowth() admission")
-
-# The paragraph-sized DP/break-index tables must never be declared as flat vectors again.
-for banned in ("lineBreakIndices", "dp", "ans", "newOffsets"):
-    if re.search(rf"std::vector<[^>]*>\s+{banned}\s*;", HEADER + SOURCE):
-        failures.append(f"{banned} must stay a SmallChunkArray, not std::vector")
+if "blocks_[" in CHUNK_H or "blocks_[kMaxBlocks]" in CHUNK_H:
+    failures.append("SmallChunkArray must keep its block pointer table off the object (heap table)")
 
 if failures:
     for failure in failures:

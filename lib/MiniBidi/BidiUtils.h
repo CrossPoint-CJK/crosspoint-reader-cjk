@@ -1,8 +1,10 @@
 #pragma once
 
+#include <SmallChunkArray.h>
+
 #include <cstdint>
 #include <string>
-#include <vector>
+#include <string_view>
 
 namespace BidiUtils {
 
@@ -25,8 +27,10 @@ bool isTransparentMark(uint32_t cp);
 // On failure (including workspace OOM), returns false and leaves out unchanged.
 bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel = -1);
 
-// Returns false with empty visualOrder when no order is produced, including OOM.
-bool computeVisualWordOrder(const std::vector<std::string>& words, bool paragraphIsRtl,
-                            std::vector<uint16_t>& visualOrder);
+// words is the line's chunked word view (ParsedText builds it in 512 B blocks) and
+// visualOrder is its chunked uint16 array; neither needs a flat vector. Returns false with
+// empty visualOrder when no order is produced, including OOM.
+bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>& words, bool paragraphIsRtl,
+                            SmallChunkArray<uint16_t, 512>& visualOrder);
 
 }  // namespace BidiUtils

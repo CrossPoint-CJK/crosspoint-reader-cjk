@@ -73,6 +73,8 @@ int GfxRenderer::getTextAdvanceX(int, const char*, EpdFontFamily::Style, int8_t,
 TextBlock::TextBlock(const std::vector<std::string>&, const std::vector<int16_t>&,
                      const std::vector<EpdFontFamily::Style>&, const std::vector<uint8_t>&,
                      const std::vector<uint16_t>&, const BlockStyle&) {}
+TextBlock::TextBlock(const TextBlockWords&, const TextBlockXPos&, const TextBlockStyles&, const TextBlockFocusBoundary&,
+                     const TextBlockFocusSuffixX&, const BlockStyle&) {}
 bool TextBlock::render(const GfxRenderer&, int, int, int, const PageRenderCancellation*) const { return false; }
 bool TextBlock::collectCodepoints(std::vector<uint32_t>&, size_t, const PageRenderCancellation*) const { return false; }
 bool TextBlock::collectCodepoints(uint32_t*, size_t, size_t&, const PageRenderCancellation*) const { return false; }
@@ -82,7 +84,9 @@ std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string&, 
 namespace BidiUtils {
 bool startsWithRtl(const char*, int) { return false; }
 bool applyBidiVisual(const char*, std::string&, int) { return false; }
-bool computeVisualWordOrder(const std::vector<std::string>&, bool, std::vector<uint16_t>&) { return false; }
+bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>&, bool, SmallChunkArray<uint16_t, 512>&) {
+  return false;
+}
 }  // namespace BidiUtils
 
 int main() {
@@ -110,6 +114,44 @@ int main() {
   require(text.tokenCapacityDrops() == 0, "layout must not drop tokens on a healthy heap");
   require(text.size() == 0, "every laid-out word must be consumed");
   require(g_maxRequest <= 512, "no layout allocation may exceed one 512 B block");
+
+  // Focus-reading slow path: every word splits into a bold prefix plus focus suffix, then
+  // extractLine merges them back through the chunked output columns.
+  {
+    ParsedText focusText(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/false,
+                         /*focusReadingEnabled=*/true);
+    for (size_t i = 0; i < 300; ++i) focusText.addWord("hello", EpdFontFamily::REGULAR);
+    size_t focusLines = 0;
+    g_maxRequest = 0;
+    g_counting = true;
+    focusText.layoutAndExtractLines(
+        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&focusLines](std::shared_ptr<TextBlock>) { ++focusLines; },
+        /*includeLastLine=*/true);
+    g_counting = false;
+    std::printf("focus layout lines=%zu maxRequest=%zu drops=%u\n", focusLines, g_maxRequest,
+                focusText.tokenCapacityDrops());
+    require(focusLines > 20, "focus paragraph must lay out its merged lines");
+    require(focusText.tokenCapacityDrops() == 0, "focus layout must not drop tokens on a healthy heap");
+    require(g_maxRequest <= 512, "focus layout allocation may exceed one 512 B block");
+  }
+
+  // Soft-hyphen words take the owned-text path; no flat vector may appear there either.
+  {
+    ParsedText shText(/*extraParagraphSpacing=*/false);
+    for (size_t i = 0; i < 100; ++i) shText.addWord("hel\xC2\xADlo", EpdFontFamily::REGULAR);
+    size_t shLines = 0;
+    g_maxRequest = 0;
+    g_counting = true;
+    shText.layoutAndExtractLines(
+        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&shLines](std::shared_ptr<TextBlock>) { ++shLines; },
+        /*includeLastLine=*/true);
+    g_counting = false;
+    std::printf("soft-hyphen layout lines=%zu maxRequest=%zu drops=%u\n", shLines, g_maxRequest,
+                shText.tokenCapacityDrops());
+    require(shLines > 10, "soft-hyphen paragraph must lay out its lines");
+    require(shText.tokenCapacityDrops() == 0, "soft-hyphen layout must not drop tokens on a healthy heap");
+    require(g_maxRequest <= 512, "soft-hyphen layout allocation may exceed one 512 B block");
+  }
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
