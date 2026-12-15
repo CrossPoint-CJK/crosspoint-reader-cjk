@@ -71,7 +71,7 @@ struct CjkScanTextGroups {
       g.text.clear();
     }
     count = 0;
-    for (auto& id : skippedFonts) id = -1;
+    std::fill(std::begin(skippedFonts), std::end(skippedFonts), -1);
     skippedTracked = 0;
     skippedOverflow = false;
   }

@@ -59,8 +59,8 @@ class ImageBlock final : public Block {
   ImageBlock() = default;  // arena/deserializeInto path fills the fields directly
   std::string imagePath;
   std::string srcPath;  // book-internal source href; empty once known-extracted
-  int16_t width;
-  int16_t height;
+  int16_t width = 0;
+  int16_t height = 0;
 
   static void* extractCtx;
   static ExtractFn extractFn;
