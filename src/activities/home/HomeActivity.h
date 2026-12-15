@@ -16,8 +16,11 @@ class HomeActivity final : public Activity {
   bool recentsLoaded = false;
   bool firstRenderDone = false;
   bool hasOpdsServers = false;
-  bool coverRendered = false;        // Track if cover has been rendered once
-  bool coverBufferStored = false;    // Track if cover buffer is stored
+  bool coverRendered = false;      // Track if cover has been rendered once
+  bool coverBufferStored = false;  // Track if cover buffer is stored
+  // Set once the cover tile cannot be snapshotted (the region does not fit the largest
+  // free block). Stops the per-render malloc attempts that pin the heap.
+  bool coverBufferUnavailable = false;
   bool coverBufferDarkMode = false;  // Reject cover snapshots created for the opposite display mode
   // First paint stays SD-I/O free so leaving a book reaches an interactive
   // home screen before cover decode/cropping begins.
@@ -94,6 +97,9 @@ class HomeActivity final : public Activity {
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);
   void loadNextRecentCover(int coverHeight);
+  // Stops the deferred cover decode pipeline before leaving Home (e.g. into the reader):
+  // no more thumbnails are generated and the cover snapshot is released.
+  void stopRecentCoverPipeline();
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

@@ -2,6 +2,7 @@
 
 #include <Bitmap.h>
 #include <Epub.h>
+#include <Epub/CoverPipelineHeap.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -9,6 +10,7 @@
 #include <I18n.h>
 #include <Utf8.h>
 #include <Xtc.h>
+#include <esp_heap_caps.h>
 
 #include <algorithm>
 #include <array>
@@ -179,6 +181,7 @@ void HomeActivity::onEnter() {
   firstRenderDone = false;
   coverRendered = false;
   coverBufferStored = false;
+  coverBufferUnavailable = false;
   backPressSeen = false;
 
   // Trigger first update
@@ -188,19 +191,36 @@ void HomeActivity::onEnter() {
 void HomeActivity::onExit() {
   Activity::onExit();
 
-  // Free the stored cover buffer if any
+  // Stop any pending cover decode and free the stored cover buffer.
+  stopRecentCoverPipeline();
+}
+
+void HomeActivity::stopRecentCoverPipeline() {
+  recentsLoaded = true;  // loadNextRecentCover() must not start more decode work
   freeCoverBuffer();
+  coverRendered = false;
+  coverBufferStored = false;
 }
 
 bool HomeActivity::storeCoverBuffer() {
+  if (coverBufferUnavailable) return false;
   // render() must have already set the cover rect; without it we'd be back to
   // cloning the whole framebuffer.
   if (coverRectW <= 0 || coverRectH <= 0) return false;
   freeCoverBuffer();
   const size_t needed = renderer.getRegionByteSize(coverRectX, coverRectY, coverRectW, coverRectH);
   if (needed == 0) return false;
+  // Decide before malloc: a failed attempt fragments the heap and the next render retries
+  // it, which is what kept the heap at ~15 KB / 2 KB while the reader needed to build.
+  const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (!cover_pipeline::heapAllowsCoverBuffer(largest, needed)) {
+    coverBufferUnavailable = true;
+    LOG_ERR("HOME", "Skipping cover buffer: need %u maxAlloc %u", (unsigned)needed, (unsigned)largest);
+    return false;
+  }
   coverBuffer = static_cast<uint8_t*>(malloc(needed));
   if (!coverBuffer) {
+    coverBufferUnavailable = true;
     LOG_ERR("HOME", "OOM: cover buffer (%u bytes)", (unsigned)needed);
     return false;
   }
@@ -570,6 +590,9 @@ void HomeActivity::render(RenderLock&& lock) {
 
 void HomeActivity::onSelectBook(const std::string& path) {
   activityManager.cancelCurrentRender();
+  // Release the cover pipeline before the reader builds a section: leaving it pending kept
+  // the heap pressed (JPG decode / cover snapshot) exactly when indexing needed it.
+  stopRecentCoverPipeline();
   activityManager.goToReader(path);
 }
 

@@ -510,6 +510,8 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 
 }  // namespace
 
+size_t JpegToBmpConverter::requiredHeapBytes() { return MIN_FREE_HEAP; }
+
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(FsFile& jpegFile, Print& bmpOut, int targetWidth, int targetHeight,
                                                      bool oneBit, bool crop) {
