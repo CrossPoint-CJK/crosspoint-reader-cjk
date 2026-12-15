@@ -635,3 +635,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `2352a076`（dev-3）：新增 `AnchorTable`（`WordArena` 文本块链 + `SmallChunkArray<Entry,512>` 偏移表），`ChapterHtmlSlimParser` 的 `anchorData`/`getAnchors()` 改类型，3 处 push 改 add + 日志；`Section::findAnchorDuringBuild` 与写盘循环改索引访问；主机 `ANCHOR_TABLE_OK`（400 锚点逐字节对拍）。
 - 真机 `an1`：`abort=1`、渲染 12/24、中位 3867ms、`MinFree 1052 / MaxAlloc_min 1012`。
 - 新崩点：`request=128 maxAlloc=76 free=1208 depth=2`，`Page.cpp:79`（`PageImage::deserialize` 的 `shared_ptr<ImageBlock>` 控制块）——与当初 `PageLine` 同型。已派 dev-2 照搬 TextBlock 的 arena 做法。
+
+## ImageBlock 进 arena（2026-12-14，master，gate 6/6）
+
+- `f9e311fc`（dev-2）：`ImageBlock` 反序列化改走页 arena，构建路径的 `shared_ptr` 包装去掉；主机 `run_page_image_arena_test.py`。
+- 真机 `im1`：`abort=1`、渲染 7/24、`MinFree 1740 / MaxAlloc_min 1012`。
+- 新崩点：`request=80 maxAlloc=76`，`std::_Sp_counted_ptr_inplace<TextBlock>` —— **构建路径**的 `ParsedText.cpp` `make_shared<TextBlock>`（两处）。已派 dev-2 把 `processLine` 回调整链改成 `unique_ptr<TextBlock>`，彻底去掉 `shared_ptr<TextBlock>`。
