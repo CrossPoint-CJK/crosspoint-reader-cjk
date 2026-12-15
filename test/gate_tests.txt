@@ -78,3 +78,4 @@ run_shared_intervals_test.py
 run_parsed_text_hotpath_vector_test.py
 run_parsed_text_layout_budget_test.py
 run_text_block_chunked_ctor_test.py
+run_anchor_table_test.py
