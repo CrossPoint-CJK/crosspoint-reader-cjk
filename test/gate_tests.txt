@@ -84,3 +84,4 @@ run_bitmap_accessor_test.py
 run_section_build_failure_test.py
 run_cover_pipeline_heap_test.py
 run_parsed_text_addword_alloc_test.py
+run_display_page_total_test.py

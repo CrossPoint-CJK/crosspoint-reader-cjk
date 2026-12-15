@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Epub.h>
+#include <Epub/DisplayPageTotal.h>
 #include <Epub/FootnoteEntry.h>
 #include <Epub/Section.h>
 #include <SmallChunkArray.h>
@@ -94,6 +95,10 @@ class EpubReaderActivity final : public Activity {
 
   // Footnote support
   SmallChunkArray<FootnoteEntry, 512> currentPageFootnotes;
+  // One displayed chapter total per section per session (see DisplayPageTotal).
+  DisplayPageTotal displayPageTotal_;
+
+  int displayTotalPages();
   struct SavedPosition {
     int spineIndex;
     int pageNumber;
