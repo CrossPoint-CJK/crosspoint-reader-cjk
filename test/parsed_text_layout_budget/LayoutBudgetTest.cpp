@@ -22,23 +22,51 @@ static bool g_vectorOverloadUsed = false;
 
 static size_t g_maxRequest = 0;
 static bool g_counting = false;
+// The layout path must allocate TextBlock directly (one object per line). A make_shared
+// regression shows up as a _Sp_counted_ptr_inplace allocation slightly larger than the
+// object; counting both shapes makes the reversal explicit.
+static size_t g_textBlockDirect = 0;
+static size_t g_textBlockInplace = 0;
+
+static void recordLayoutAllocation(const size_t size) {
+  if (!g_counting) return;
+  if (size > g_maxRequest) g_maxRequest = size;
+  if (size == sizeof(TextBlock)) {
+    ++g_textBlockDirect;
+  } else if (size > sizeof(TextBlock) && size <= sizeof(TextBlock) + 64) {
+    ++g_textBlockInplace;
+  }
+}
 
 void* operator new(const size_t size) {
-  if (g_counting && size > g_maxRequest) g_maxRequest = size;
+  recordLayoutAllocation(size);
   void* pointer = std::malloc(size ? size : 1);
   if (!pointer) std::abort();
   return pointer;
 }
 void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept {
-  if (g_counting && size > g_maxRequest) g_maxRequest = size;
+  recordLayoutAllocation(size);
   return std::malloc(size ? size : 1);
 }
 void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
-  if (g_counting && size > g_maxRequest) g_maxRequest = size;
+  recordLayoutAllocation(size);
   return std::malloc(size ? size : 1);
 }
+void* operator new(const size_t size, const std::align_val_t alignment) {
+  recordLayoutAllocation(size);
+  const size_t align = static_cast<size_t>(alignment);
+  void* pointer = std::aligned_alloc(align, ((size + align - 1) / align) * align);
+  if (!pointer) std::abort();
+  return pointer;
+}
+void* operator new(const size_t size, const std::align_val_t alignment, const std::nothrow_t&) noexcept {
+  recordLayoutAllocation(size);
+  const size_t align = static_cast<size_t>(alignment);
+  return std::aligned_alloc(align, ((size + align - 1) / align) * align);
+}
 void operator delete(void* pointer) noexcept { std::free(pointer); }
+void operator delete(void* pointer, const std::align_val_t) noexcept { std::free(pointer); }
 void operator delete[](void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, size_t) noexcept { std::free(pointer); }
 void operator delete[](void* pointer, size_t) noexcept { std::free(pointer); }
@@ -101,10 +129,12 @@ int main() {
 
   size_t lines = 0;
   g_maxRequest = 0;
+  g_textBlockDirect = 0;
+  g_textBlockInplace = 0;
   g_counting = true;
   // 80 px at 10 px per word + 4 px space = 6 words per line -> 84 break indices.
   text.layoutAndExtractLines(
-      renderer, /*fontId=*/1, /*viewportWidth=*/80, [&lines](std::shared_ptr<TextBlock>) { ++lines; },
+      renderer, /*fontId=*/1, /*viewportWidth=*/80, [&lines](std::unique_ptr<TextBlock>) { ++lines; },
       /*includeLastLine=*/true);
   g_counting = false;
 
@@ -114,6 +144,8 @@ int main() {
   require(text.tokenCapacityDrops() == 0, "layout must not drop tokens on a healthy heap");
   require(text.size() == 0, "every laid-out word must be consumed");
   require(g_maxRequest <= 512, "no layout allocation may exceed one 512 B block");
+  require(g_textBlockInplace == 0, "layout must not allocate a shared_ptr control block for TextBlock");
+  require(g_textBlockDirect == lines, "every extracted line must allocate exactly one direct TextBlock");
 
   // Focus-reading slow path: every word splits into a bold prefix plus focus suffix, then
   // extractLine merges them back through the chunked output columns.
@@ -125,7 +157,7 @@ int main() {
     g_maxRequest = 0;
     g_counting = true;
     focusText.layoutAndExtractLines(
-        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&focusLines](std::shared_ptr<TextBlock>) { ++focusLines; },
+        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&focusLines](std::unique_ptr<TextBlock>) { ++focusLines; },
         /*includeLastLine=*/true);
     g_counting = false;
     std::printf("focus layout lines=%zu maxRequest=%zu drops=%u\n", focusLines, g_maxRequest,
@@ -143,7 +175,7 @@ int main() {
     g_maxRequest = 0;
     g_counting = true;
     shText.layoutAndExtractLines(
-        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&shLines](std::shared_ptr<TextBlock>) { ++shLines; },
+        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&shLines](std::unique_ptr<TextBlock>) { ++shLines; },
         /*includeLastLine=*/true);
     g_counting = false;
     std::printf("soft-hyphen layout lines=%zu maxRequest=%zu drops=%u\n", shLines, g_maxRequest,
@@ -152,6 +184,18 @@ int main() {
     require(shText.tokenCapacityDrops() == 0, "soft-hyphen layout must not drop tokens on a healthy heap");
     require(g_maxRequest <= 512, "soft-hyphen layout allocation may exceed one 512 B block");
   }
+
+  // Negative control: the counter must see a shared_ptr control block, otherwise the
+  // "no control block" assertion above could pass even if the layout used make_shared.
+  g_textBlockInplace = 0;
+  g_counting = true;
+  {
+    auto probe = std::make_shared<TextBlock>(TextBlockWords{}, TextBlockXPos{}, TextBlockStyles{},
+                                             TextBlockFocusBoundary{}, TextBlockFocusSuffixX{}, BlockStyle{});
+    (void)probe;
+  }
+  g_counting = false;
+  require(g_textBlockInplace == 1, "the shared_ptr control-block counter must fire on make_shared");
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);

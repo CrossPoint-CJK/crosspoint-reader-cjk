@@ -615,7 +615,7 @@ int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer
 }
 // Consumes data to minimize memory usage
 void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fontId, const uint16_t viewportWidth,
-                                       const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
+                                       const std::function<void(std::unique_ptr<TextBlock>)>& processLine,
                                        const bool includeLastLine, const int8_t characterSpacing,
                                        const uint8_t wordSpacingPercent) {
   if (wordOffsets.empty()) {
@@ -1081,7 +1081,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
 void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const WordWidths& wordWidths,
                              const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec,
                              const LineBreaks& lineBreakIndices,
-                             const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
+                             const std::function<void(std::unique_ptr<TextBlock>)>& processLine,
                              const GfxRenderer& renderer, const int fontId) {
   const size_t lineBreak = lineBreakIndices[breakIndex];
   const size_t lastBreakAt = breakIndex > 0 ? lineBreakIndices[breakIndex - 1] : 0;
@@ -1447,8 +1447,15 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   if (!lineHasFocusSplit) {
     // TextBlock flattens the chunked columns into its arena; they stay owned here and die at return.
-    auto block = std::make_shared<TextBlock>(lineWords, lineXPos, lineWordStyles, TextBlockFocusBoundary{},
-                                             TextBlockFocusSuffixX{}, blockStyle);
+    // nothrow: make_shared would abort on OOM in the control-block allocation, and this runs
+    // once per line while the heap is at its most loaded.
+    auto block = std::unique_ptr<TextBlock>(new (std::nothrow) TextBlock(
+        lineWords, lineXPos, lineWordStyles, TextBlockFocusBoundary{}, TextBlockFocusSuffixX{}, blockStyle));
+    if (block == nullptr) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Dropping line: TextBlock allocation failed");
+      return;
+    }
     if (!block->valid()) {
       LOG_ERR("PTX", "Dropping line: TextBlock arena allocation failed");
       return;
@@ -1524,7 +1531,13 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     return;
   }
 
-  auto block = std::make_shared<TextBlock>(outWords, outXPos, outStyles, outBoundaries, outSuffixX, blockStyle);
+  auto block = std::unique_ptr<TextBlock>(
+      new (std::nothrow) TextBlock(outWords, outXPos, outStyles, outBoundaries, outSuffixX, blockStyle));
+  if (block == nullptr) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Dropping line: TextBlock allocation failed");
+    return;
+  }
   if (!block->valid()) {
     LOG_ERR("PTX", "Dropping line: TextBlock arena allocation failed");
     return;

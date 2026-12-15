@@ -89,7 +89,7 @@ class ParsedText {
                             WordWidths& wordWidths, bool allowFallbackBreaks);
   void extractLine(size_t breakIndex, int pageWidth, const WordWidths& wordWidths, const TokenFlags& continuesVec,
                    const TokenFlags& noSpaceBeforeVec, const LineBreaks& lineBreakIndices,
-                   const std::function<void(std::shared_ptr<TextBlock>)>& processLine, const GfxRenderer& renderer,
+                   const std::function<void(std::unique_ptr<TextBlock>)>& processLine, const GfxRenderer& renderer,
                    int fontId);
   WordWidths calculateWordWidths(const GfxRenderer& renderer, int fontId);
 
@@ -118,7 +118,7 @@ class ParsedText {
   uint32_t tokenCapacityDrops() const { return tokenCapacityDrops_; }
   bool isEmpty() const { return wordOffsets.empty(); }
   void layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
-                             const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
+                             const std::function<void(std::unique_ptr<TextBlock>)>& processLine,
                              bool includeLastLine = true, int8_t characterSpacing = 0,
                              uint8_t wordSpacingPercent = 100);
 };
