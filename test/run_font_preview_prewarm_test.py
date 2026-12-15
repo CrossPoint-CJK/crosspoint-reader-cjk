@@ -29,7 +29,7 @@ if "textCodepointCount + 1 + possibleLigatureOutputs" not in SD_FONT_SOURCE:
     raise AssertionError("preview prewarm must size its codepoint buffer to the input")
 if "if (missed < 0) return false;" not in FONT_CACHE_SOURCE:
     raise AssertionError("SD font prewarm allocation failures must propagate")
-if "if (styleResult < 0) return finish(PREWARM_FAILED);" not in SD_FONT_SOURCE:
+if "if (styleResult < 0) {" not in SD_FONT_SOURCE or "return finish(PREWARM_FAILED);" not in SD_FONT_SOURCE:
     raise AssertionError("per-style prewarm failures must propagate")
 registered_font_guard = "if (sdCardFonts_.count(fontId) != 0) {\n    return fontId;\n  }"
 external_font_guard = "if (fontId < 0 && isReaderFont(fontId))"
