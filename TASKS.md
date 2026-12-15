@@ -710,3 +710,23 @@ dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:
 **截图验证**：`.pio/probe/mi3_ok.png` 显示完整清晰的中文正文（无花屏/缺字）。注意：**帧缓冲是 800×480 横屏布局**，按 480×800 解码会把内容剪切得像花屏——之前两次“花屏”误报都是解码方向错，不是渲染问题。
 
 对照起点（T28+T30）：`abort 1/轮、渲染 8/24、中位 4131ms、MaxAlloc_min 2548→曾塌到 4 B`。
+
+## 真机复现：封面流水线饿死堆导致开书失败（2026-12-15）
+
+用户设备（default 固件、9 本最近阅读）日志 `.pio/probe/repro_live3.log`：
+
+```
+[HOME] File does not exist: /.crosspoint/epub_*/thumb_v2_226.bmp
+[HOME] OOM: cover buffer (18240 bytes)
+[EBP] Generating thumb BMP from JPG cover image
+[ZIP] Failed to init inflate stream
+[JPG] Not enough heap for JPEG decoder (13952 free, need 53248)
+[EBP] Failed to generate thumb BMP from JPG cover image
+[HOME] Failed to generate cover thumbnail: ...
+（回主页后再次重试，无限循环）
+[SCT] build fail site=buffer
+[EHP] Couldn't allocate memory for buffer
+[ERS] Failed during incremental section build   → 「索引失败：书籍无效」→ 退主页
+```
+
+全程 `Free 15,680 / MinFree 560 / MaxAlloc 2,036`。三个缺陷：JPG 解码需 53,248 B 仍尝试；`cover buffer` 18,240 B 反复失败且每次重试；进阅读器前未取消封面流水线。已派 dev-2 修（先算后试、失败持久标记、进阅读器取消流水线、保留解析缓冲降级）。
