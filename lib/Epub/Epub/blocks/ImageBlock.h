@@ -1,6 +1,7 @@
 #pragma once
 #include <HalStorage.h>
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -47,8 +48,15 @@ class ImageBlock final : public Block {
   bool render(GfxRenderer& renderer, int x, int y, const PageRenderCancellation* cancellation = nullptr);
   bool serialize(FsFile& file);
   static std::unique_ptr<ImageBlock> deserialize(FsFile& file);
+  // Arena path: constructs an empty block in caller-provided storage and fills it from the
+  // file, so a page load needs no heap object and no shared_ptr control block per image.
+  static ImageBlock* constructIn(void* storage);
+  static bool deserializeInto(FsFile& file, ImageBlock& block);
+  // Heap bytes this block holds: the object plus the path strings it owns.
+  size_t residentBytes() const { return sizeof(*this) + imagePath.capacity() + srcPath.capacity(); }
 
  private:
+  ImageBlock() = default;  // arena/deserializeInto path fills the fields directly
   std::string imagePath;
   std::string srcPath;  // book-internal source href; empty once known-extracted
   int16_t width;

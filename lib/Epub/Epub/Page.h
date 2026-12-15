@@ -81,20 +81,32 @@ class PageLine final : public PageElement {
 
 // New PageImage class
 class PageImage final : public PageElement {
-  std::shared_ptr<ImageBlock> imageBlock;
+  // Build path owns the block through a shared_ptr; the deserialization path places the
+  // ImageBlock in the page arena instead, so loading an image page costs no per-image heap
+  // object and no shared_ptr control block (request=128 maxAlloc=76 aborted there).
+  std::shared_ptr<ImageBlock> ownedBlock;
+  ImageBlock* block = nullptr;
+  bool blockInArena = false;
 
  public:
   PageImage(std::shared_ptr<ImageBlock> block, const int16_t xPos, const int16_t yPos)
-      : PageElement(xPos, yPos), imageBlock(std::move(block)) {}
+      : PageElement(xPos, yPos), ownedBlock(std::move(block)), block(ownedBlock.get()) {}
+  PageImage(ImageBlock* arenaBlock, const int16_t xPos, const int16_t yPos)
+      : PageElement(xPos, yPos), block(arenaBlock), blockInArena(true) {}
+  ~PageImage() override {
+    if (blockInArena && block != nullptr) const_cast<ImageBlock*>(block)->~ImageBlock();
+  }
   bool render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset,
               const PageRenderCancellation* cancellation = nullptr) override;
   void renderPlaceholder(GfxRenderer& renderer, int xOffset, int yOffset) const;
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageImage; }
-  size_t residentBytes() const override { return sizeof(*this); }
+  size_t residentBytes() const override { return sizeof(*this) + (block ? block->residentBytes() : 0); }
   static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
-  ImageBlock& getImageBlock() { return *imageBlock; }
-  const ImageBlock& getImageBlock() const { return *imageBlock; }
+  ImageBlock* getBlock() { return block; }
+  const ImageBlock* getBlock() const { return block; }
+  ImageBlock& getImageBlock() { return *block; }
+  const ImageBlock& getImageBlock() const { return *block; }
 };
 
 class PageHorizontalRule final : public PageElement {

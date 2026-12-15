@@ -1,0 +1,206 @@
+// Host test: PageImage::deserialize must place ImageBlock in the page arena, exactly like
+// PageLine/TextBlock. A shared_ptr<ImageBlock> costs a control block (128 B on device) that
+// a drained heap cannot serve, so the deserialize path must make no such allocation and must
+// destroy an already-constructed ImageBlock when a later step fails.
+//
+// TextBlock/ImageBlock are stubbed; allocation counting and ASan leak checking cover the
+// ownership rules that Page.cpp implements.
+#include <GfxRenderer.h>
+#include <HalStorage.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "Page.h"
+#include "Serialization.h"
+
+static bool g_counting = false;
+static size_t g_allocations = 0;
+// Fixed-size log: recording into a std::vector here would recurse through operator new.
+static size_t g_sizes[64];
+static size_t g_sizeCount = 0;
+static size_t g_imageConstructIn = 0;
+static size_t g_legacyImageDeserialize = 0;
+static size_t g_deserializeInto = 0;
+static bool g_deserializeIntoOk = true;
+
+void* operator new(const size_t size) {
+  if (g_counting) {
+    ++g_allocations;
+    if (g_sizeCount < 64) g_sizes[g_sizeCount++] = size;
+  }
+  void* p = std::malloc(size ? size : 1);
+  if (!p) std::abort();
+  return p;
+}
+void* operator new[](const size_t size) { return operator new(size); }
+void* operator new(const size_t size, const std::nothrow_t&) noexcept {
+  if (g_counting) {
+    ++g_allocations;
+    if (g_sizeCount < 64) g_sizes[g_sizeCount++] = size;
+  }
+  return std::malloc(size ? size : 1);
+}
+void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
+  if (g_counting) {
+    ++g_allocations;
+    if (g_sizeCount < 64) g_sizes[g_sizeCount++] = size;
+  }
+  return std::malloc(size ? size : 1);
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+
+namespace {
+int failures = 0;
+
+void require(const bool condition, const char* message) {
+  if (condition) return;
+  std::printf("FAIL: %s\n", message);
+  ++failures;
+}
+}  // namespace
+
+void GfxRenderer::drawLine(int, int, int, int, int, bool) const {}
+
+// --- TextBlock stubs (only PageLine's link surface) ---
+size_t TextBlock::arenaSize(uint16_t, bool, uint16_t) { return 0; }
+TextBlock* TextBlock::constructIn(void*) { return nullptr; }
+bool TextBlock::deserializeInto(HalFile&, TextBlock&) { return false; }
+bool TextBlock::render(const GfxRenderer&, int, int, int, const PageRenderCancellation*) const { return false; }
+bool TextBlock::collectCodepoints(std::vector<uint32_t>&, size_t, const PageRenderCancellation*) const { return false; }
+bool TextBlock::collectCodepoints(uint32_t*, size_t, size_t&, const PageRenderCancellation*) const { return false; }
+bool TextBlock::serialize(HalFile&) const { return false; }
+std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile&) { return nullptr; }
+
+// --- ImageBlock stubs: constructIn/deserializeInto are the arena path under test ---
+ImageBlock* ImageBlock::constructIn(void* storage) {
+  ++g_imageConstructIn;
+  return new (storage) ImageBlock();
+}
+
+bool ImageBlock::deserializeInto(HalFile&, ImageBlock& block) {
+  ++g_deserializeInto;
+  if (!g_deserializeIntoOk) {
+    // A real heap payload that only ~ImageBlock() can release: a missing destructor
+    // shows up as an ASan leak.
+    block.imagePath.assign(200, 'x');
+    return false;
+  }
+  return true;
+}
+
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile&) {
+  ++g_legacyImageDeserialize;
+  return nullptr;
+}
+bool ImageBlock::render(GfxRenderer&, int, int, const PageRenderCancellation*) { return false; }
+void ImageBlock::renderPlaceholder(GfxRenderer&, int, int) const {}
+bool ImageBlock::serialize(FsFile&) { return false; }
+bool ImageBlock::needsDecode() const { return false; }
+bool ImageBlock::prepareSource(const PageRenderCancellation*) { return false; }
+
+namespace {
+
+HalFile makePage(const std::vector<uint8_t>& tags) {
+  HalFile file;
+  const uint16_t count = static_cast<uint16_t>(tags.size());
+  serialization::writePod(file, count);
+  for (const uint8_t tag : tags) {
+    serialization::writePod(file, tag);
+    serialization::writePod(file, static_cast<int16_t>(10));
+    serialization::writePod(file, static_cast<int16_t>(20));
+    if (tag == TAG_PageHorizontalRule) {
+      serialization::writePod(file, static_cast<uint16_t>(30));
+      serialization::writePod(file, static_cast<uint8_t>(2));
+    }
+  }
+  serialization::writePod(file, static_cast<uint16_t>(0));  // footnote count
+  file.pos = 0;
+  return file;
+}
+
+std::unique_ptr<Page> deserializeCounted(HalFile& file) {
+  g_allocations = 0;
+  g_sizeCount = 0;
+  g_counting = true;
+  auto page = Page::deserialize(file);
+  g_counting = false;
+  return page;
+}
+
+void checkImagePageMakesNoControlBlock() {
+  g_deserializeIntoOk = true;
+  g_imageConstructIn = 0;
+  g_legacyImageDeserialize = 0;
+  HalFile file = makePage({TAG_PageImage, TAG_PageImage});
+  auto page = deserializeCounted(file);
+
+  require(page != nullptr, "image page must deserialize");
+  if (page == nullptr) return;
+  require(page->elements.size() == 2, "both images must be recorded");
+  require(g_imageConstructIn == 2, "ImageBlock must be constructed in the arena twice");
+  require(g_legacyImageDeserialize == 0, "ImageBlock::deserialize must not be used on this path");
+
+  // Page object + two arena allocations per block (Block + storage) + vector growth (1,2).
+  const size_t expected = 1 + 2 * page->elementArena.blockCount() + 2;
+  std::printf("image page: allocations=%zu expected=%zu blocks=%zu\n", g_allocations, expected,
+              page->elementArena.blockCount());
+  require(g_allocations == expected, "deserialize must allocate only the Page and arena blocks");
+
+  const auto* image = static_cast<const PageImage*>(page->elements[0]);
+  require(image->getBlock() != nullptr, "arena image must expose its block pointer");
+  require(image->getTag() == TAG_PageImage, "tag must stay PageImage");
+}
+
+void checkMixedPageMakesNoControlBlock() {
+  g_deserializeIntoOk = true;
+  g_imageConstructIn = 0;
+  g_legacyImageDeserialize = 0;
+  HalFile file = makePage({TAG_PageHorizontalRule, TAG_PageImage});
+  auto page = deserializeCounted(file);
+
+  require(page != nullptr, "mixed page must deserialize");
+  if (page == nullptr) return;
+  require(page->elements.size() == 2, "both elements must be recorded");
+  require(page->elements[0]->getTag() == TAG_PageHorizontalRule, "rule tag must round-trip");
+  require(g_imageConstructIn == 1, "the image element must use the arena constructor");
+
+  const size_t expected = 1 + 2 * page->elementArena.blockCount() + 2;
+  require(g_allocations == expected, "mixed page must allocate only the Page and arena blocks");
+}
+
+void checkFailedImageDeserializeReleasesBlock() {
+  g_deserializeIntoOk = false;
+  g_imageConstructIn = 0;
+  HalFile file = makePage({TAG_PageImage});
+  auto page = deserializeCounted(file);
+
+  require(page == nullptr, "a bad ImageBlock must fail the page");
+  require(g_imageConstructIn == 1, "the arena block must have been constructed before failing");
+  // The constructed ImageBlock owns a 200-byte string; ASan reports it as a leak unless
+  // PageImage::deserialize calls ~ImageBlock() on the failure path.
+  g_deserializeIntoOk = true;
+}
+
+}  // namespace
+
+int main() {
+  checkImagePageMakesNoControlBlock();
+  checkMixedPageMakesNoControlBlock();
+  checkFailedImageDeserializeReleasesBlock();
+
+  if (failures != 0) {
+    std::printf("%d check(s) failed\n", failures);
+    return 1;
+  }
+  std::printf("PAGE_IMAGE_ARENA_OK\n");
+  return 0;
+}
