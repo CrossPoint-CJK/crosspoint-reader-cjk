@@ -671,3 +671,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `d1c113b9`（dev-2）：`Page::elements` → `SmallChunkArray<PageElement*,512>`，带 reserve 与 emplace 失败清理。
 - 真机 `el1` `abort=0` 13/24 中位 4520ms；`el2` `abort=0` 17/24 中位 4761ms、`MaxAlloc_min 164`。
 - 真瓶颈：`prewarm` 每页 `reason=prewarm-failed glyphs≈130 toSd≈200`，且**日志里没有 `[PW] fail reason` 行**（走了未打日志的早退分支）。溢出缓存呈两极：快页 `reads=18 seek_ms=14`（bw_render ~0.1s）、慢页 `reads=213 seek_ms=1820`（bw_render 3.7~4.8s）。已派 dev-3 给 `prewarm()` 所有早退分支加 reason 日志并修掉真原因。
+
+## prewarm 静默早退的真因（2026-12-14，master，gate 6/6）
+
+- `e0921bcd`（dev-3）：`prewarm(uint32_t*)` 的 `styleResult < 0` 早退补 `[PW] prewarm exit reason=style-failed`；参数校验补 `[PW] exit reason=args`（此前失败日志在 `[SDCF]` 前缀下，按 `[PW] fail` 搜不到）。
+- 真机 `ex1`：`abort=0`、渲染 17/24、中位 4558ms、`MinFree 2308 / MaxAlloc_min 1588`。
+- 真因：`[SDCF] Failed to allocate mini bitmap (32270 / 37758 / 39123 bytes) for style 0`——**prewarm 需要一块 32~39 KB 连续 mini bitmap，而 maxAlloc 只有 5.3 KB**（`free` 有 17~37 KB，纯碎片问题）。另有 `Failed to allocate mapping array`。已派 dev-3 分块或分批预载。
