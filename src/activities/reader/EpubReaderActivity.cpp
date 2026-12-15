@@ -1962,6 +1962,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     return;
   }
   const auto tBwRender = millis();
+  HeapTrace::stage("layout");
 
   if (lock.isStale()) {
     return;
@@ -2008,7 +2009,9 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       pagesUntilFullRefresh--;
     }
   }
+  HeapTrace::stage("bitmap");
   const auto tDisplay = millis();
+  HeapTrace::stage("display");
 
   if (lock.isStale()) {
     return;
