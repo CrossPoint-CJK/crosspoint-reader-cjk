@@ -51,15 +51,15 @@ class PageElement {
 
 // a line from a block element
 class PageLine final : public PageElement {
-  // Build path owns the block through a shared_ptr; the deserialization path places the
-  // TextBlock in the page arena instead, so loading a dense page costs no per-line heap
-  // allocation and no shared_ptr control block.
-  std::shared_ptr<TextBlock> ownedBlock;
+  // Build path owns the block through a unique_ptr; the deserialization path places the
+  // TextBlock in the page arena instead, so no line costs a heap object plus a control
+  // block (request=80 maxAlloc=76 aborted in _Sp_counted_ptr_inplace<TextBlock>).
+  std::unique_ptr<TextBlock> ownedBlock;
   const TextBlock* block = nullptr;
   bool blockInArena = false;
 
  public:
-  PageLine(std::shared_ptr<TextBlock> block, const int16_t xPos, const int16_t yPos)
+  PageLine(std::unique_ptr<TextBlock> block, const int16_t xPos, const int16_t yPos)
       : PageElement(xPos, yPos), ownedBlock(std::move(block)), block(ownedBlock.get()) {}
   PageLine(const TextBlock* arenaBlock, const int16_t xPos, const int16_t yPos)
       : PageElement(xPos, yPos), block(arenaBlock), blockInArena(true) {}

@@ -35,7 +35,41 @@ SOURCES = [
 ]
 
 
+CONTRACTS = [
+    (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.h",
+     "const std::function<void(std::unique_ptr<TextBlock>)>& processLine"),
+    (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp", "std::unique_ptr<TextBlock>(new (std::nothrow) TextBlock("),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "std::unique_ptr<TextBlock> ownedBlock;"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "PageLine(std::unique_ptr<TextBlock> block, const int16_t xPos"),
+    (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.h",
+     "void addLineToPage(std::unique_ptr<TextBlock> line);"),
+    (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp",
+     "[self](std::unique_ptr<TextBlock> textBlock) { self->addLineToPage(std::move(textBlock)); }"),
+    (ROOT / "src" / "activities" / "settings" / "TextSettingsPreview.h",
+     "std::vector<std::unique_ptr<TextBlock>> lines;"),
+]
+
+
+def check_contracts() -> list[str]:
+    failures = []
+    for path, needle in CONTRACTS:
+        if needle not in path.read_text(encoding="utf-8"):
+            failures.append(f"missing contract in {path.relative_to(ROOT)}: {needle}")
+    # No shared_ptr<TextBlock> may remain anywhere in production or test sources.
+    for path in list((ROOT / "lib").rglob("*.h")) + list((ROOT / "lib").rglob("*.cpp")) + \
+            list((ROOT / "src").rglob("*.h")) + list((ROOT / "src").rglob("*.cpp")):
+        if "shared_ptr<TextBlock>" in path.read_text(encoding="utf-8", errors="ignore"):
+            failures.append(f"shared_ptr<TextBlock> must not remain in {path.relative_to(ROOT)}")
+    return failures
+
+
 def main() -> int:
+    failures = check_contracts()
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+
     compiler = next(
         (
             name
