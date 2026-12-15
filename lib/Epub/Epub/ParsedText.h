@@ -28,6 +28,10 @@ using TokenLengths = SmallChunkArray<uint16_t, 512>;
 using TokenStyles = SmallChunkArray<EpdFontFamily::Style, 512>;
 using TokenFlags = SmallChunkArray<uint8_t, 512>;
 
+// Break indices are paragraph-sized (one per line, up to one per word), so the DP tables
+// and the returned index list use the same 512 B blocks instead of flat vectors.
+using LineBreaks = SmallChunkArray<size_t, 512>;
+
 class ParsedText {
   // Store all tokens in a contiguous byte arena.  CJK parsing can emit hundreds
   // of tokens per paragraph; offsets avoid one heap allocation per token.
@@ -51,12 +55,15 @@ class ParsedText {
   // of letting std::vector reserve abort the firmware under -fno-exceptions.
   bool tokenCapacityExhausted_ = false;
   uint32_t tokenCapacityDrops_ = 0;
+  // Flat vectors at the TextBlock boundary: its constructor takes std::vector, so the
+  // reserve() for these is admitted through heapAllowsGrowth() first.
   std::vector<std::string> reorderedWordsScratch;
   std::vector<EpdFontFamily::Style> reorderedStylesScratch;
-  std::vector<uint16_t> reorderedWidthsScratch;
-  std::vector<bool> reorderedContinuesScratch;
-  std::vector<bool> reorderedNoSpaceBeforeScratch;
-  std::vector<bool> reorderedFocusSuffixScratch;
+  SmallChunkArray<uint16_t, 512> reorderedWidthsScratch;
+  SmallChunkArray<uint8_t, 512> reorderedContinuesScratch;
+  SmallChunkArray<uint8_t, 512> reorderedNoSpaceBeforeScratch;
+  SmallChunkArray<uint8_t, 512> reorderedFocusSuffixScratch;
+  // BidiUtils fills a flat vector; its reserve() is admitted through heapAllowsGrowth().
   std::vector<uint16_t> visualOrderScratch;
 
   std::string_view wordView(size_t index) const { return wordArena.view(wordOffsets[index], wordLengths[index]); }
@@ -72,15 +79,14 @@ class ParsedText {
   void eraseFront(size_t count);
 
   int resolveFirstLineIndent(bool isFirstLine, const GfxRenderer& renderer, int fontId) const;
-  std::vector<size_t> computeLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth, WordWidths& wordWidths,
-                                        const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec);
-  std::vector<size_t> computeHyphenatedLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
-                                                  WordWidths& wordWidths, const TokenFlags& continuesVec,
-                                                  const TokenFlags& noSpaceBeforeVec);
+  LineBreaks computeLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth, WordWidths& wordWidths,
+                               const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec);
+  LineBreaks computeHyphenatedLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth, WordWidths& wordWidths,
+                                         const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec);
   bool hyphenateWordAtIndex(size_t wordIndex, int availableWidth, const GfxRenderer& renderer, int fontId,
                             WordWidths& wordWidths, bool allowFallbackBreaks);
   void extractLine(size_t breakIndex, int pageWidth, const WordWidths& wordWidths, const TokenFlags& continuesVec,
-                   const TokenFlags& noSpaceBeforeVec, const std::vector<size_t>& lineBreakIndices,
+                   const TokenFlags& noSpaceBeforeVec, const LineBreaks& lineBreakIndices,
                    const std::function<void(std::shared_ptr<TextBlock>)>& processLine, const GfxRenderer& renderer,
                    int fontId);
   WordWidths calculateWordWidths(const GfxRenderer& renderer, int fontId);
