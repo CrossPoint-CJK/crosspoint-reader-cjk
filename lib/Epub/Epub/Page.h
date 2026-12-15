@@ -49,6 +49,10 @@ class PageElement {
   virtual size_t residentBytes() const { return sizeof(*this); }
 };
 
+// Element pointer array: 512 B blocks of 64 pointers. A std::vector's 2x growth request
+// (128 B = 32 pointers) aborted at depth=2 where it cannot be reclaimed.
+using PageElements = SmallChunkArray<PageElement*, 512>;
+
 // a line from a block element
 class PageLine final : public PageElement {
   // Build path owns the block through a unique_ptr; the deserialization path places the
@@ -76,7 +80,7 @@ class PageLine final : public PageElement {
                          const PageRenderCancellation* cancellation = nullptr) const override;
   PageElementTag getTag() const override { return TAG_PageLine; }
   size_t residentBytes() const override { return sizeof(*this) + (block ? block->residentBytes() : 0); }
-  static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
+  static bool deserialize(HalFile& file, PageElementArena& arena, PageElements& out);
 };
 
 // New PageImage class
@@ -102,7 +106,7 @@ class PageImage final : public PageElement {
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageImage; }
   size_t residentBytes() const override { return sizeof(*this) + (block ? block->residentBytes() : 0); }
-  static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
+  static bool deserialize(HalFile& file, PageElementArena& arena, PageElements& out);
   ImageBlock* getBlock() { return block; }
   const ImageBlock* getBlock() const { return block; }
   ImageBlock& getImageBlock() { return *block; }
@@ -121,13 +125,12 @@ class PageHorizontalRule final : public PageElement {
               const PageRenderCancellation* cancellation = nullptr) override;
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageHorizontalRule; }
-  static bool deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out);
+  static bool deserialize(HalFile& file, PageElementArena& arena, PageElements& out);
 };
 
 class Page {
  public:
-  // the list of block index and line numbers on this page
-  std::vector<PageElement*> elements;
+  PageElements elements;
   // 128 B entries: a vector's growth request (~2 KiB at 16 entries) is exactly what
   // the drained heap cannot serve, so the page keeps them in 512 B blocks.
   SmallChunkArray<FootnoteEntry, 512> footnotes;
@@ -158,7 +161,10 @@ class Page {
     void* memory = elementArena.take(sizeof(T), alignof(T));
     if (memory == nullptr) return nullptr;
     T* element = new (memory) T(std::forward<Args>(args)...);
-    elements.push_back(element);
+    if (!elements.push_back(element)) {
+      element->~T();  // the pointer block could not be taken: destroy the element, do not leak
+      return nullptr;
+    }
     return element;
   }
   static constexpr uint16_t MAX_FOOTNOTES_PER_PAGE = 16;
