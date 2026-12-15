@@ -1,8 +1,6 @@
 #pragma once
 
-#include "SmallChunkArray.h"
-
-class HalFile;
+#include <HalStorage.h>
 
 #include <cstdint>
 #include <string>
@@ -10,6 +8,7 @@ class HalFile;
 
 #include "EpdFont.h"
 #include "EpdFontData.h"
+#include "SmallChunkArray.h"
 
 // On-disk binary format version for .cpfont files. Defined as a preprocessor
 // macro (rather than a constexpr) so it can be stringified into the SD-fonts
@@ -368,6 +367,10 @@ class SdCardFont {
   // Compact advance-only table for layout measurement (per-style).
   // Non-owning pointer valid only between beginOverflowRead()/endOverflowRead().
   HalFile* overflowFile_ = nullptr;
+  // Owned .cpfont handle opened at load and kept for the glyph overflow path, so a glyph
+  // read never opens a file on a drained heap (that open allocated a HalFile::Impl and
+  // aborted at maxAlloc=36). Not used while a caller lends a scoped handle.
+  HalFile residentFile_;
   // Built by buildAdvanceTable(), queried by getAdvance().
   struct AdvanceEntry {
     uint32_t codepoint;
