@@ -9,7 +9,7 @@
 namespace {
 
 template <typename Predicate>
-bool renderFilteredPageElements(const std::vector<PageElement*>& elements, GfxRenderer& renderer, const int fontId,
+bool renderFilteredPageElements(const PageElements& elements, GfxRenderer& renderer, const int fontId,
                                 const int xOffset, const int yOffset, const PageRenderCancellation* const cancellation,
                                 Predicate&& predicate) {
   for (PageElement* const element : elements) {
@@ -48,7 +48,7 @@ bool PageLine::serialize(HalFile& file) {
   return block->serialize(file);
 }
 
-bool PageLine::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
+bool PageLine::deserialize(HalFile& file, PageElementArena& arena, PageElements& out) {
   int16_t xPos;
   int16_t yPos;
   serialization::readPod(file, xPos);
@@ -100,7 +100,7 @@ bool PageImage::serialize(HalFile& file) {
   return block->serialize(file);
 }
 
-bool PageImage::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
+bool PageImage::deserialize(HalFile& file, PageElementArena& arena, PageElements& out) {
   int16_t xPos;
   int16_t yPos;
   serialization::readPod(file, xPos);
@@ -152,7 +152,7 @@ bool PageHorizontalRule::serialize(HalFile& file) {
   return true;
 }
 
-bool PageHorizontalRule::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
+bool PageHorizontalRule::deserialize(HalFile& file, PageElementArena& arena, PageElements& out) {
   int16_t xPos = 0;
   int16_t yPos = 0;
   uint16_t width = 0;
@@ -282,6 +282,13 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
 
   uint16_t count;
   serialization::readPod(file, count);
+
+  // The count is known here: reserve the pointer blocks once instead of growing them, and
+  // reject a corrupt count that cannot be stored (each block holds 64 pointers).
+  if (!page->elements.reserve(count)) {
+    LOG_ERR("PGE", "Deserialization failed: element count %u cannot be stored", count);
+    return nullptr;
+  }
 
   for (uint16_t i = 0; i < count; i++) {
     uint8_t tag;
