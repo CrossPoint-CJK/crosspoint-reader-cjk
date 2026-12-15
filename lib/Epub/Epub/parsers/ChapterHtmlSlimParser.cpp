@@ -1291,7 +1291,9 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       entry.href[sizeof(entry.href) - 1] = '\0';
       int wordIndex =
           self->wordsExtractedInBlock + (self->currentTextBlock ? static_cast<int>(self->currentTextBlock->size()) : 0);
-      self->pendingFootnotes.push_back({wordIndex, entry});
+      if (!self->pendingFootnotes.push_back({wordIndex, entry})) {
+        LOG_ERR("EHP", "Could not store pending footnote (heap); entry dropped");
+      }
     }
     self->insideFootnoteLink = false;
   }
@@ -1521,12 +1523,14 @@ void ChapterHtmlSlimParser::addLineToPage(std::shared_ptr<TextBlock> line) {
 
   // Track cumulative words to assign footnotes to the page containing their anchor
   wordsExtractedInBlock += line->wordCount();
-  auto footnoteIt = pendingFootnotes.begin();
-  while (footnoteIt != pendingFootnotes.end() && footnoteIt->first <= wordsExtractedInBlock) {
-    currentPage->addFootnote(footnoteIt->second.number, footnoteIt->second.href);
-    ++footnoteIt;
+  size_t footnoteCount = 0;
+  while (footnoteCount < pendingFootnotes.size() && pendingFootnotes[footnoteCount].first <= wordsExtractedInBlock) {
+    ++footnoteCount;
   }
-  pendingFootnotes.erase(pendingFootnotes.begin(), footnoteIt);
+  for (size_t i = 0; i < footnoteCount; ++i) {
+    currentPage->addFootnote(pendingFootnotes[i].second.number, pendingFootnotes[i].second.href);
+  }
+  pendingFootnotes.eraseFront(footnoteCount);
 
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();

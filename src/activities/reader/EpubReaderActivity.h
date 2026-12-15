@@ -1,7 +1,9 @@
 #pragma once
+
 #include <Epub.h>
 #include <Epub/FootnoteEntry.h>
 #include <Epub/Section.h>
+#include <SmallChunkArray.h>
 
 #include <atomic>
 #include <optional>
@@ -88,7 +90,7 @@ class EpubReaderActivity final : public Activity {
   EndOfBookOptions endOfBookOptions;
 
   // Footnote support
-  std::vector<FootnoteEntry> currentPageFootnotes;
+  SmallChunkArray<FootnoteEntry, 512> currentPageFootnotes;
   struct SavedPosition {
     int spineIndex;
     int pageNumber;

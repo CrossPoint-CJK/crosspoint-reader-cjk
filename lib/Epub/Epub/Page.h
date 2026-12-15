@@ -1,6 +1,7 @@
 #pragma once
 #include <HalStorage.h>
 #include <HeapInventory.h>
+#include <Logging.h>
 
 #include <algorithm>
 #include <string>
@@ -10,6 +11,7 @@
 #include "FootnoteEntry.h"
 #include "PageElementArena.h"
 #include "PageRenderCancellation.h"
+#include "SmallChunkArray.h"
 #include "blocks/ImageBlock.h"
 #include "blocks/TextBlock.h"
 
@@ -114,7 +116,9 @@ class Page {
  public:
   // the list of block index and line numbers on this page
   std::vector<PageElement*> elements;
-  std::vector<FootnoteEntry> footnotes;
+  // 128 B entries: a vector's growth request (~2 KiB at 16 entries) is exactly what
+  // the drained heap cannot serve, so the page keeps them in 512 B blocks.
+  SmallChunkArray<FootnoteEntry, 512> footnotes;
   // Owns every element above; nothing here is individually freed.
   PageElementArena elementArena;
 
@@ -154,7 +158,10 @@ class Page {
     entry.number[sizeof(entry.number) - 1] = '\0';
     strncpy(entry.href, href, sizeof(entry.href) - 1);
     entry.href[sizeof(entry.href) - 1] = '\0';
-    footnotes.push_back(entry);
+    if (!footnotes.push_back(entry)) {
+      // Dropping a footnote is the safe degradation: the page still renders.
+      LOG_ERR("PGE", "Could not store footnote (heap); entry dropped");
+    }
   }
 
   bool render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset,
