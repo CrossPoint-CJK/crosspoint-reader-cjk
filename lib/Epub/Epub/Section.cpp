@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "AnchorTable.h"
 #include "Epub/css/CssParser.h"
 #include "Page.h"
 #include "hyphenation/Hyphenator.h"
@@ -553,8 +554,9 @@ bool Section::hasHtmlCache() const {
 
 std::optional<uint16_t> Section::findAnchorDuringBuild(const std::string& anchor) const {
   if (!build_ || !build_->parser) return std::nullopt;
-  for (const auto& [key, page] : build_->parser->getAnchors()) {
-    if (key == anchor) return page;
+  const AnchorTable& anchors = build_->parser->getAnchors();
+  for (std::size_t i = 0; i < anchors.size(); ++i) {
+    if (anchors.name(i) == anchor) return anchors.page(i);
   }
   return std::nullopt;
 }
@@ -638,15 +640,16 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   // Write anchor-to-page map for fragment navigation (e.g. footnote targets). For a
   // partial, skip anchors that landed on the incomplete trailing page the suspend drops.
   const uint32_t anchorMapOffset = file.position();
-  const auto& anchors = build_->parser->getAnchors();
+  const AnchorTable& anchors = build_->parser->getAnchors();
   uint16_t anchorCount = 0;
-  for (const auto& [anchor, page] : anchors) {
-    if (!asPartial || page < builtPageCount_) anchorCount++;
+  for (std::size_t i = 0; i < anchors.size(); ++i) {
+    if (!asPartial || anchors.page(i) < builtPageCount_) anchorCount++;
   }
   serialization::writePod(file, anchorCount);
-  for (const auto& [anchor, page] : anchors) {
+  for (std::size_t i = 0; i < anchors.size(); ++i) {
+    const uint16_t page = anchors.page(i);
     if (asPartial && page >= builtPageCount_) continue;
-    serialization::writeString(file, anchor);
+    serialization::writeString(file, std::string(anchors.name(i)));
     serialization::writePod(file, page);
   }
 
