@@ -122,6 +122,70 @@ void checkBlockBound() {
   require(smallFits, "a 512 B block must fit a 1024 B budget");
 }
 
+// insert() shifts the tail across block boundaries; the flat vector is the model.
+void checkInsertShifts() {
+  constexpr std::size_t kCount = 600;
+  SmallChunkArray<std::uint16_t, 512> widths;
+  std::vector<std::uint16_t> model;
+  require(widths.resize(kCount), "600 widths must span three blocks");
+  for (std::size_t i = 0; i < kCount; ++i) {
+    widths[i] = static_cast<std::uint16_t>(i * 3 + 1);
+    model.push_back(static_cast<std::uint16_t>(i * 3 + 1));
+  }
+  const std::size_t positions[] = {0, 300, kCount, 256};
+  for (const std::size_t at : positions) {
+    require(widths.insert(at, 7777), "insert must succeed while the budget allows a block");
+    model.insert(model.begin() + static_cast<std::ptrdiff_t>(at), 7777);
+    require(widths.size() == model.size(), "insert must grow the size by one");
+    for (std::size_t i = 0; i < model.size(); ++i) {
+      if (widths[i] != model[i]) {
+        require(false, "insert must shift the tail exactly like std::vector::insert");
+        return;
+      }
+    }
+  }
+  require(widths.canAppendOne() || widths.size() % SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock == 0,
+          "canAppendOne must match the free slots in the last block");
+}
+
+void checkCanAppendOneAndRefusal() {
+  SmallChunkArray<std::uint16_t, 512> widths;
+  constexpr std::size_t kPerBlock = SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock;
+  require(!widths.canAppendOne(), "an empty array holds no block yet");
+  require(widths.resize(1), "first block must be obtainable");
+  require(widths.canAppendOne(), "one element in a block leaves room");
+  require(widths.resize(kPerBlock), "filling the block must succeed");
+  require(!widths.canAppendOne(), "a full block reports no room");
+
+  const std::size_t usedBefore = g_used;
+  g_budget = usedBefore + kPerBlock * sizeof(std::uint16_t) - 1;  // one byte short of a second block
+  require(!widths.insert(kPerBlock, 5), "insert needing a second block must fail on the budget");
+  require(widths.size() == kPerBlock, "a refused insert must leave the size unchanged");
+  require(widths[0] == 0 && widths[kPerBlock - 1] == 0, "a refused insert must leave the elements unchanged");
+  g_budget = usedBefore + kPerBlock * sizeof(std::uint16_t);  // exactly one more block
+  require(widths.insert(kPerBlock, 5), "the same insert succeeds once a block is available");
+  g_budget = static_cast<std::size_t>(-1);
+  require(widths.size() == kPerBlock + 1 && widths[kPerBlock] == 5, "the appended width lands at the end");
+}
+
+void checkWidthBlockBudget() {
+  // The word-width array uses 512 B blocks: a largest-free-block of 512 B must be enough
+  // for the first block. A 1 KiB block size would need twice that and fail here.
+  g_used = 0;
+  g_budget = 512;
+  SmallChunkArray<std::uint16_t, 512> widths512;
+  const bool fits512 = widths512.resize(1);
+  g_used = 0;
+  g_budget = 512;
+  SmallChunkArray<std::uint16_t, 1024> widths1024;
+  const bool fits1024 = widths1024.resize(1);
+  g_used = 0;
+  g_budget = static_cast<std::size_t>(-1);
+  require(fits512, "a 512 B width block must fit a 512 B largest-free-block budget");
+  require(!fits1024, "a 1 KiB block must not fit a 512 B budget");
+  require(SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock == 256, "a 512 B block holds 256 widths");
+}
+
 }  // namespace
 
 int main() {
@@ -129,6 +193,9 @@ int main() {
   checkSortMatchesVector();
   checkCleanFailure();
   checkBlockBound();
+  checkInsertShifts();
+  checkCanAppendOneAndRefusal();
+  checkWidthBlockBudget();
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
     return 1;

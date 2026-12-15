@@ -35,6 +35,20 @@ class SmallChunkArray {
   // block could not be obtained; the already-added elements stay valid.
   bool resize(const std::size_t count);
 
+  // Inserts `value` before `index`, shifting the tail up by one slot. Returns false when
+  // a new block is needed and cannot be taken; the array is then unchanged.
+  bool insert(const std::size_t index, const T& value) {
+    if (index > size_) return false;
+    if (!resize(size_ + 1)) return false;
+    for (std::size_t i = size_ - 1; i > index; --i) (*this)[i] = (*this)[i - 1];
+    (*this)[index] = value;
+    return true;
+  }
+
+  // True when one more element fits into the blocks already held, i.e. appending needs
+  // no allocation at all.
+  bool canAppendOne() const { return size_ < blockCount_ * kElementsPerBlock; }
+
   // Random-access iterator so std::sort (and friends) work on a block-chained array
   // unchanged: elements inside a block are contiguous, so dereferencing resolves through
   // the block table by index.
