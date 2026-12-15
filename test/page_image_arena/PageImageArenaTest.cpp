@@ -22,6 +22,7 @@
 static bool g_counting = false;
 static size_t g_allocations = 0;
 static size_t g_maxSingle = static_cast<size_t>(-1);  // simulated largest-free-block (nothrow path)
+static size_t g_refuseSize = 0;                       // refuse exactly this nothrow allocation size
 // Fixed-size log: recording into a std::vector here would recurse through operator new.
 static size_t g_sizes[64];
 static size_t g_sizeCount = 0;
@@ -54,6 +55,7 @@ void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
     if (g_sizeCount < 64) g_sizes[g_sizeCount++] = size;
   }
   if (size > g_maxSingle) return nullptr;
+  if (g_refuseSize != 0 && size == g_refuseSize) return nullptr;
   return std::malloc(size ? size : 1);
 }
 void operator delete(void* p) noexcept { std::free(p); }
@@ -126,6 +128,23 @@ HalFile makePage(const std::vector<uint8_t>& tags) {
     }
   }
   serialization::writePod(file, static_cast<uint16_t>(0));  // footnote count
+  file.pos = 0;
+  return file;
+}
+
+// A page with no elements and `footnotes` footnote records: the only block allocation on
+// this path is the FootnoteEntry block (512 B), so refusing it exercises the checked resize.
+HalFile makeEmptyPageWithFootnotes(const uint16_t footnotes) {
+  HalFile file;
+  serialization::writePod(file, static_cast<uint16_t>(0));  // element count
+  serialization::writePod(file, footnotes);
+  for (uint16_t i = 0; i < footnotes; ++i) {
+    FootnoteEntry entry;
+    entry.number[0] = '1';
+    entry.href[0] = '#';
+    file.write(entry.number, sizeof(entry.number));
+    file.write(entry.href, sizeof(entry.href));
+  }
   file.pos = 0;
   return file;
 }
@@ -217,6 +236,21 @@ void checkManyElementsChainBlocks() {
   }
 }
 
+// A refused footnote block must fail the page cleanly. The old unchecked resize left the
+// array empty and the following loop wrote through a null block pointer (the device store
+// fault in FatFile). The assert in SmallChunkArray::operator[] would also abort here.
+void checkRefusedFootnoteBlockFailsCleanly() {
+  HalFile file = makeEmptyPageWithFootnotes(2);
+  g_refuseSize = 512;
+  g_counting = true;
+  auto page = Page::deserialize(file);
+  g_counting = false;
+  g_refuseSize = 0;
+
+  require(page == nullptr, "a refused footnote block must fail the page");
+  require(g_refuseSize == 0, "the refusal toggle must be cleared");
+}
+
 void checkFailedImageDeserializeReleasesBlock() {
   g_deserializeIntoOk = false;
   g_imageConstructIn = 0;
@@ -237,6 +271,7 @@ int main() {
   checkMixedPageMakesNoControlBlock();
   checkElementPointerBlocks();
   checkManyElementsChainBlocks();
+  checkRefusedFootnoteBlockFailsCleanly();
   checkFailedImageDeserializeReleasesBlock();
 
   if (failures != 0) {
