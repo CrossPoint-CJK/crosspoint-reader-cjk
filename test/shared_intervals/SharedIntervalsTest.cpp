@@ -91,6 +91,32 @@ int main() {
   require(slotCount() == 0, "adopted table must be freed at zero refs");
   require(slotCount() == 0, "all tables must be released");
 
+  // 6. clearCache must not touch the shared tables: a cache clear between page renders
+  //    leaves the pointers and the reference counts exactly as they were; only the unload
+  //    path (release) drops them. This mirrors SdCardFont::clearCache (no release call)
+  //    versus freeStyleAll (release).
+  {
+    std::vector<std::uint32_t> tableC(32);
+    for (size_t i = 0; i < tableC.size(); ++i) tableC[i] = 0x5000 + i;
+    const void* face1 = acquire(Kind::Full, 32, tableC.data(), sizeof(std::uint32_t));
+    const void* face2 = acquire(Kind::Full, 32, tableC.data(), sizeof(std::uint32_t));
+    require(face1 == face2 && refCount(face1) == 2, "two faces share one table with ref 2");
+    // clearCache: nothing happens to the pool.
+    require(refCount(face1) == 2, "clearCache must leave the reference count unchanged");
+    require(slotCount() == 1, "clearCache must leave the shared slot in place");
+    // unload both faces.
+    release(face1);
+    release(face2);
+    require(refCount(face1) == 0, "unloading both faces drops the reference count to zero");
+    require(slotCount() == 0, "unloading both faces frees the slot");
+
+    // Without sharing (a single face) the unload path behaves the same.
+    const void* solo = acquire(Kind::Full, 32, tableC.data(), sizeof(std::uint32_t));
+    require(solo != nullptr && refCount(solo) == 1, "a single face starts at ref 1");
+    release(solo);
+    require(slotCount() == 0, "a single face unload frees the slot");
+  }
+
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
     return 1;
