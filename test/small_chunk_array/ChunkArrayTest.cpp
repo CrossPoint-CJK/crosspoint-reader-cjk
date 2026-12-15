@@ -186,6 +186,120 @@ void checkWidthBlockBudget() {
   require(SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock == 256, "a 512 B block holds 256 widths");
 }
 
+// push_back / reserve / clear / capacity and eraseFront (the token-array operations) must
+// match a flat vector across block boundaries, not just inside the first block.
+void checkPushBackEraseFrontModel() {
+  SmallChunkArray<std::uint16_t, 512> chunked;
+  std::vector<std::uint16_t> model;
+  constexpr std::size_t kCount = 700;  // nearly three blocks of 256 widths
+  for (std::size_t i = 0; i < kCount; ++i) {
+    const std::uint16_t value = static_cast<std::uint16_t>((i * 37 + 5) & 0xFFFF);
+    require(chunked.push_back(value), "push_back must succeed while the heap allows blocks");
+    model.push_back(value);
+  }
+  require(chunked.size() == model.size(), "push_back must grow the size by one");
+  require(chunked.blockCount() == 3, "700 widths must span three 512 B blocks");
+  for (std::size_t i = 0; i < model.size(); ++i) {
+    if (chunked[i] != model[i]) {
+      require(false, "push_back must land each value like std::vector::push_back");
+      return;
+    }
+  }
+  require(chunked.capacity() == chunked.blockCount() * SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock,
+          "capacity must be the slots of the blocks already taken");
+
+  // reserve() takes blocks without changing size or existing elements.
+  const std::size_t sizeBefore = chunked.size();
+  require(chunked.reserve(900), "reserve must take further blocks while the heap allows");
+  require(chunked.size() == sizeBefore, "reserve must not change the size");
+  for (std::size_t i = 0; i < model.size(); ++i) {
+    require(chunked[i] == model[i], "reserve must keep the elements unchanged");
+  }
+
+  // eraseFront across a block boundary, then several more shapes.
+  for (const std::size_t count : {std::size_t{1}, std::size_t{255}, std::size_t{129}, std::size_t{7}}) {
+    chunked.eraseFront(count);
+    model.erase(model.begin(), model.begin() + static_cast<std::ptrdiff_t>(count));
+    require(chunked.size() == model.size(), "eraseFront must drop exactly count elements");
+    for (std::size_t i = 0; i < model.size(); ++i) {
+      if (chunked[i] != model[i]) {
+        require(false, "eraseFront must shift the tail like std::vector::erase");
+        return;
+      }
+    }
+  }
+  // eraseFront(>= size) empties the array; clear() does the same but is explicit.
+  chunked.eraseFront(chunked.size() + 10);
+  require(chunked.empty() && chunked.size() == 0, "eraseFront past the end must empty the array");
+  require(chunked.push_back(4242) && chunked[0] == 4242, "push_back must work again after emptying");
+  chunked.clear();
+  require(chunked.empty(), "clear must drop every element");
+  require(chunked.blockCount() > 0, "clear must keep the blocks it already took");
+  require(chunked.push_back(11) && chunked[0] == 11, "push_back after clear must reuse the blocks");
+}
+
+// The six token arrays live in 512 B blocks. A 1 KiB block size would need 1024 B at once,
+// which a 512 B largest-free-block budget refuses - that reversal is the point of the test.
+void checkTokenBlockBudgets() {
+  require(SmallChunkArray<std::uint32_t, 512>::kElementsPerBlock * sizeof(std::uint32_t) <= 512,
+          "token offset block must stay within 512 B");
+  require(SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock * sizeof(std::uint16_t) <= 512,
+          "token length block must stay within 512 B");
+  require(SmallChunkArray<std::uint8_t, 512>::kElementsPerBlock * sizeof(std::uint8_t) <= 512,
+          "token flag/style block must stay within 512 B");
+  require(SmallChunkArray<std::uint32_t, 512>::kElementsPerBlock == 128, "a 512 B block holds 128 offsets");
+  require(SmallChunkArray<std::uint8_t, 512>::kElementsPerBlock == 512, "a 512 B block holds 512 flags");
+
+  // maxAlloc = 512 B: only one block fits at a time.
+  g_used = 0;
+  g_budget = 512;
+  SmallChunkArray<std::uint32_t, 512> offsets512;
+  const bool fits512 = offsets512.push_back(7);
+  g_used = 0;
+  g_budget = 512;
+  SmallChunkArray<std::uint32_t, 1024> offsets1024;
+  const bool fits1024 = offsets1024.push_back(7);
+  g_used = 0;
+  g_budget = static_cast<std::size_t>(-1);
+  require(fits512, "a 512 B token block must succeed with maxAlloc 512");
+  require(!fits1024, "a 1 KiB token block must fail with maxAlloc 512");
+  require(offsets512[0] == 7, "the admitted offset must be stored");
+
+  // A full block chain: 600 flags cross one 512 B block boundary with exact reads.
+  SmallChunkArray<std::uint8_t, 512> flags;
+  for (std::size_t i = 0; i < 600; ++i) {
+    const std::uint8_t value = static_cast<std::uint8_t>(i & 1);
+    require(flags.push_back(value), "flag push_back must succeed across blocks");
+  }
+  for (std::size_t i = 0; i < 600; ++i) {
+    if (flags[i] != static_cast<std::uint8_t>(i & 1)) {
+      require(false, "flag reads must cross the block boundary exactly");
+      return;
+    }
+  }
+  flags.eraseFront(512);
+  require(flags.size() == 88 && flags[0] == 0 && flags[87] == 1, "eraseFront must shift flags across a block");
+
+  // Offsets hold 128 per block: 300 cross two boundaries, then eraseFront shifts them down.
+  SmallChunkArray<std::uint32_t, 512> offsets;
+  std::vector<std::uint32_t> offsetModel;
+  for (std::size_t i = 0; i < 300; ++i) {
+    const std::uint32_t value = static_cast<std::uint32_t>(i * 4099u + 17u);
+    require(offsets.push_back(value), "offset push_back must succeed across blocks");
+    offsetModel.push_back(value);
+  }
+  require(offsets.blockCount() == 3, "300 offsets must span three 512 B blocks");
+  offsets.eraseFront(130);
+  offsetModel.erase(offsetModel.begin(), offsetModel.begin() + 130);
+  require(offsets.size() == offsetModel.size(), "offset eraseFront must drop count elements");
+  for (std::size_t i = 0; i < offsetModel.size(); ++i) {
+    if (offsets[i] != offsetModel[i]) {
+      require(false, "offset reads after eraseFront must match the flat model");
+      return;
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -196,6 +310,8 @@ int main() {
   checkInsertShifts();
   checkCanAppendOneAndRefusal();
   checkWidthBlockBudget();
+  checkPushBackEraseFrontModel();
+  checkTokenBlockBudgets();
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
     return 1;

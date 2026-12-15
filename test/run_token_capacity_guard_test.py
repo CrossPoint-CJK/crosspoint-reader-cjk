@@ -83,10 +83,11 @@ for needle in (
     "bool ParsedText::heapAllowsGrowth(const size_t bytes)",
     "size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity)",
     "if (!ensureTokenCapacity(breakCount + 1)) return;",
-    # pushWord must grow the token vectors through the same gate, or the single-token
-    # path bypasses admission entirely.
-    "if (wordOffsets.size() + 1 > wordOffsets.capacity()) {",
-    "if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)))",
+    # pushWord, hyphenation and addWord must grow the token arrays through the same gate,
+    # or the single-token path bypasses admission entirely.
+    "if (!reserveTokens(size() + 1)) return;",
+    "if (!reserveTokens(size() + 1)) return false;",
+    "if (!TokenCapacityGuard::canGrow(newCapacity, maxBlock))",
     "if (!ensureTokenCapacity(word.length())) return;",
 ):
     if needle not in PARSED:
