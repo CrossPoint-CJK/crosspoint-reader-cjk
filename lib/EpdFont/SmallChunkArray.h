@@ -22,6 +22,14 @@ class SmallChunkArray {
   }
   SmallChunkArray(const SmallChunkArray&) = delete;
   SmallChunkArray& operator=(const SmallChunkArray&) = delete;
+  SmallChunkArray(SmallChunkArray&& other) noexcept { moveFrom(other); }
+  SmallChunkArray& operator=(SmallChunkArray&& other) noexcept {
+    if (this != &other) {
+      reset();
+      moveFrom(other);
+    }
+    return *this;
+  }
 
   // Grows the array to `count` elements (zero-initialised new slots). Returns false when a
   // block could not be obtained; the already-added elements stay valid.
@@ -96,6 +104,14 @@ class SmallChunkArray {
   const_iterator begin() const { return const_iterator(this, 0); }
   const_iterator end() const { return const_iterator(this, size_); }
 
+  // Frees every block and returns to the empty state.
+  void reset() {
+    for (std::size_t i = 0; i < blockCount_; ++i) delete[] blocks_[i];
+    for (std::size_t i = 0; i < kMaxBlocks; ++i) blocks_[i] = nullptr;
+    blockCount_ = 0;
+    size_ = 0;
+  }
+
   std::size_t size() const { return size_; }
   std::size_t blockCount() const { return blockCount_; }
   T& operator[](const std::size_t index) { return blockFor(index)[index % kElementsPerBlock]; }
@@ -103,6 +119,18 @@ class SmallChunkArray {
 
  private:
   static constexpr std::size_t kMaxBlocks = 64;
+
+  void moveFrom(SmallChunkArray& other) noexcept {
+    for (std::size_t i = 0; i < kMaxBlocks; ++i) {
+      blocks_[i] = (i < other.blockCount_) ? other.blocks_[i] : nullptr;
+    }
+    blockCount_ = other.blockCount_;
+    size_ = other.size_;
+    for (std::size_t i = 0; i < kMaxBlocks; ++i) other.blocks_[i] = nullptr;
+    other.blockCount_ = 0;
+    other.size_ = 0;
+  }
+
   T* blockFor(const std::size_t index) const { return blocks_[index / kElementsPerBlock]; }
 
   T* blocks_[kMaxBlocks] = {};

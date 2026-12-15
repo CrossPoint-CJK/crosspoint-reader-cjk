@@ -1482,16 +1482,15 @@ uint32_t SdCardFont::acquireAdvanceScratch() {
 
 void SdCardFont::clearPersistentCache() {
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
-    delete[] advanceTable_[i];
-    advanceTable_[i] = nullptr;
+    advanceTable_[i].reset();
     advanceTableSize_[i] = 0;
   }
 }
 
 bool SdCardFont::advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16_t* outAdvance) const {
-  const AdvanceEntry* table = advanceTable_[styleIdx];
+  const auto& table = advanceTable_[styleIdx];
   const uint32_t size = advanceTableSize_[styleIdx];
-  if (!table || size == 0) return false;
+  if (table.size() == 0 || size == 0) return false;
   uint32_t lo = 0, hi = size;
   while (lo < hi) {
     uint32_t mid = lo + (hi - lo) / 2;
@@ -1520,17 +1519,16 @@ bool SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const SmallChunkArray<A
   uint32_t mergedCap = oldSize + newCount;
   if (mergedCap > ADVANCE_CACHE_LIMIT) mergedCap = ADVANCE_CACHE_LIMIT;
 
-  AdvanceEntry* merged = new (std::nothrow) AdvanceEntry[mergedCap];
-  if (!merged) {
+  SmallChunkArray<AdvanceEntry, 512> merged;
+  if (!merged.resize(mergedCap)) {
     // Never silent: an abandoned merge leaves the advance table short and changes glyph
     // spacing with no other trace, so report the shortfall and let the caller decide.
-    LOG_ERR("SDCF", "merge abandoned need=%u maxAlloc=%u style=%u",
-            static_cast<unsigned>(mergedCap * sizeof(AdvanceEntry)),
+    LOG_ERR("SDCF", "merge abandoned need=%u maxAlloc=%u style=%u", static_cast<unsigned>(512),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), styleIdx);
     return false;
   }
 
-  const AdvanceEntry* a = advanceTable_[styleIdx];
+  const auto& a = advanceTable_[styleIdx];
   const SmallChunkArray<AdvanceEntry, 512>& b = sortedNew;
   uint32_t i = 0, j = 0, k = 0;
   while (k < mergedCap && (i < oldSize || j < newCount)) {
@@ -1541,23 +1539,22 @@ bool SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const SmallChunkArray<A
     }
   }
 
-  delete[] advanceTable_[styleIdx];
-  advanceTable_[styleIdx] = merged;
+  advanceTable_[styleIdx] = std::move(merged);
   advanceTableSize_[styleIdx] = k;
   return true;
 }
 
 bool SdCardFont::hasAdvanceTable() const {
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
-    if (advanceTable_[i]) return true;
+    if (advanceTable_[i].size() > 0) return true;
   }
   return false;
 }
 
 uint16_t SdCardFont::getAdvance(uint32_t codepoint, uint8_t style) const {
   style &= (MAX_STYLES - 1);
-  if (!advanceTable_[style]) return 0;
-  const AdvanceEntry* table = advanceTable_[style];
+  if (advanceTable_[style].size() == 0) return 0;
+  const auto& table = advanceTable_[style];
   const uint32_t size = advanceTableSize_[style];
   // Binary search sorted by codepoint
   uint32_t lo = 0, hi = size;
@@ -1651,8 +1648,8 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       uint32_t codepoint;
       int32_t glyphIndex;
     };
-    std::unique_ptr<CpIdx[]> mappings(new (std::nothrow) CpIdx[cpCount]);
-    if (!mappings) {
+    SmallChunkArray<CpIdx, 512> mappings;
+    if (!mappings.resize(cpCount)) {
       LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate mappings for style %u", si);
       totalMissed += cpCount;
       continue;
@@ -1681,7 +1678,7 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
     if (needCount == 0) continue;
 
     // Sort by glyph index so SD reads are mostly sequential.
-    std::sort(mappings.get(), mappings.get() + needCount,
+    std::sort(mappings.begin(), mappings.begin() + needCount,
               [](const CpIdx& a, const CpIdx& b) { return a.glyphIndex < b.glyphIndex; });
 
     // Open file once and read advanceX for each needed glyph.
