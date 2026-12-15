@@ -688,3 +688,9 @@ dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:
 
 - `d6b6fcda`（dev-3）：`EpdFontData` 新增 `bitmapAt` 函数指针 + `glyphBitmap()` 访问器（未装 resolver 时等价 `bitmap + offset`）；`GfxRenderer.cpp:263`、`FontDecompressor.cpp:149` 两个单字形消费点改走访问器；`FontDecompressor.cpp:78`（压缩组整块 inflate 源）确认仅内置压缩字体使用、与 SD 位图块链无关，保持原样并列入清单。主机 `BITMAP_ACCESSOR_OK` 进 gate。
 - 已派第二步：mini bitmap 底层换 `SmallChunkArray<uint8_t,2048>`，单次分配 ≤2 KB。
+
+## mini bitmap 块链（2026-12-14，master，gate 6/6）
+
+- `0a9014be`（dev-3）：mini bitmap → `SmallChunkArray<uint8_t,2048>`（单次 ≤2 KB），字形读取经 `miniBitmapScratch[512]`；`bitmapAt` 加 length，块内零拷贝、跨块 ≤512 拷 scratch、超限返回 nullptr 回退 overflow；修复 `memset(&s.miniData)` 清掉 resolver 的真 bug（改为 memset 后重装 `bitmapAt`/`bitmapCtx`）。
+- 真机 `mb1`：`Failed to allocate mini bitmap` 每页多次 → **2 次**；但 `abort=1`、渲染 7/24、中位 4644ms、`reclaim=2872`、`MinFree 348 / MaxAlloc_min 404`。
+- 剩余失败点：`Failed to allocate mini intervals`、`buildAdvanceTable: failed to allocate staging`（疑似第二处 staging）、`request=80 maxAlloc=40 depth=1`。已派 dev-3 一并块链化。
