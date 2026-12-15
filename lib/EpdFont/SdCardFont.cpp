@@ -1002,11 +1002,22 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   }
   const uint32_t codepointCapacity =
       std::min<uint32_t>(MAX_PAGE_GLYPHS, textCodepointCount + 1 + possibleLigatureOutputs);
-  std::unique_ptr<uint32_t[]> codepoints(new (std::nothrow) uint32_t[codepointCapacity > 0 ? codepointCapacity : 1]);
-  if (!codepoints) {
-    LOG_ERR("SDCF", "Failed to allocate codepoint buffer (%u bytes)", codepointCapacity * sizeof(uint32_t));
-    return PREWARM_FAILED;
+  // The font already owns a codepoint scratch buffer (advanceScratch_, taken once with a
+  // size the heap allowed). Reuse it when it is big enough: a fresh 1 KiB request here was
+  // failing on the drained heaps and turning every page into the slow overflow path.
+  uint32_t* codepointBuffer = nullptr;
+  std::unique_ptr<uint32_t[]> codepointsOwned;
+  if (advanceScratch_ != nullptr && advanceScratchCapacity_ >= codepointCapacity) {
+    codepointBuffer = advanceScratch_;
+  } else {
+    codepointsOwned.reset(new (std::nothrow) uint32_t[codepointCapacity > 0 ? codepointCapacity : 1]);
+    if (!codepointsOwned) {
+      LOG_ERR("SDCF", "Failed to allocate codepoint buffer (%u bytes)", codepointCapacity * sizeof(uint32_t));
+      return PREWARM_FAILED;
+    }
+    codepointBuffer = codepointsOwned.get();
   }
+  uint32_t* const codepoints = codepointBuffer;
   uint32_t cpCount = 0;
 
   const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8Text);
@@ -1033,7 +1044,7 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   }
 
   const int result =
-      prewarm(codepoints.get(), cpCount, codepointCapacity, styleMask, metadataOnly, isCancelled, cancellationContext);
+      prewarm(codepoints, cpCount, codepointCapacity, styleMask, metadataOnly, isCancelled, cancellationContext);
   if (result >= 0) stats_.prewarmTotalMs = millis() - startMs;
   return result;
 }

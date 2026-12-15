@@ -3,6 +3,7 @@
 #include <FontDecompressor.h>
 #include <Logging.h>
 #include <SdCardFont.h>
+#include <esp_heap_caps.h>
 
 #include <cstdio>
 
@@ -112,17 +113,37 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
   manager_->scanMode_ = ScanMode::None;
 
   bool completed = true;
+  // Why the page falls back to the per-glyph overflow path matters more than the boolean:
+  // an empty scan, an unregistered font, a refused prewarm and a cancellation all end the
+  // same way but need different fixes.
+  const char* reason = "none";
+  uint32_t scannedGlyphs = 0;
   auto& scan = manager_->sdScan_;
   if (scan.count) {
+    scannedGlyphs = scan.count;
     if (scan.dropped) {
       LOG_DBG("FCM", "SD scan dropped %u codepoint(s) at capacity", scan.dropped);
     }
     const auto it = manager_->sdCardFonts_.find(scan.fontId);
-    const bool ok = it != manager_->sdCardFonts_.end() &&
-                    it->second->prewarm(scan.codepoints, scan.count, SdCardFont::MAX_PAGE_GLYPHS, scan.styleMask, false,
-                                        isCancelled, cancellationContext) >= 0;
-    completed = ok && completed;
+    if (it == manager_->sdCardFonts_.end()) {
+      reason = "no-font";
+      completed = false;
+    } else {
+      const int prewarmResult = it->second->prewarm(scan.codepoints, scan.count, SdCardFont::MAX_PAGE_GLYPHS,
+                                                    scan.styleMask, false, isCancelled, cancellationContext);
+      if (prewarmResult < 0) {
+        reason = prewarmResult == SdCardFont::PREWARM_CANCELLED ? "cancel" : "prewarm-failed";
+        completed = false;
+      } else {
+        reason = "ok";
+      }
+    }
+  } else {
+    reason = "empty-scan";
   }
+  LOG_INF("PW", "scan end result=%d reason=%s glyphs=%u maxAlloc=%u", completed ? 1 : 0, reason,
+          static_cast<unsigned>(scannedGlyphs),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
   scan.reset();
 
   // Every other font keeps warming independently: an SD failure must not skip compressed fonts.
