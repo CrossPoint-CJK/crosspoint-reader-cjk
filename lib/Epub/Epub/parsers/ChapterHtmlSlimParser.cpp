@@ -6,6 +6,7 @@
 #include <Logging.h>
 #include <Utf8.h>
 #include <XmlParserUtils.h>
+#include <esp_heap_caps.h>
 #include <expat.h>
 
 #include <algorithm>
@@ -22,6 +23,9 @@
 // Minimum file size (in bytes) to show indexing popup - smaller chapters don't benefit from it
 constexpr size_t MIN_SIZE_FOR_POPUP = 10 * 1024;  // 10KB
 constexpr size_t PARSE_BUFFER_SIZE = 1024;
+// Expat keeps parser state alongside the input buffer, so on a drained heap a 1 KiB
+// request can fail even when ~2 KiB is free. Smaller steps let the section keep parsing.
+constexpr size_t PARSE_BUFFER_FALLBACKS[] = {512, 256};
 
 // This number comes from PR #73
 // If we have > 750 words buffered up, perform the layout and consume out all but the last line
@@ -1408,8 +1412,23 @@ bool ChapterHtmlSlimParser::beginParse() {
 }
 
 ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep(const size_t maxBytes) {
-  const size_t bufferSize = maxBytes == 0 ? PARSE_BUFFER_SIZE : std::min(maxBytes, PARSE_BUFFER_SIZE);
-  void* const buf = XML_GetBuffer(xmlParser_, bufferSize);
+  size_t bufferSize = maxBytes == 0 ? PARSE_BUFFER_SIZE : std::min(maxBytes, PARSE_BUFFER_SIZE);
+  void* buf = XML_GetBuffer(xmlParser_, bufferSize);
+  if (!buf) {
+    for (const size_t fallback : PARSE_BUFFER_FALLBACKS) {
+      if (fallback >= bufferSize) continue;
+      buf = XML_GetBuffer(xmlParser_, fallback);
+      if (buf != nullptr) {
+        bufferSize = fallback;
+        if (!parseBufferFallbackLogged_) {
+          parseBufferFallbackLogged_ = true;
+          LOG_INF("EHP", "parse buffer fallback size=%u maxAlloc=%u", static_cast<unsigned>(bufferSize),
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        }
+        break;
+      }
+    }
+  }
   if (!buf) {
     LOG_ERR("EHP", "Couldn't allocate memory for buffer");
     return ParseStatus::Error;

@@ -109,6 +109,8 @@ class ChapterHtmlSlimParser {
   // for the lifetime of the parse so it can be paused and resumed at buffer
   // boundaries.
   XML_Parser xmlParser_ = nullptr;
+  // One fallback notice per section, not one per parse step.
+  bool parseBufferFallbackLogged_ = false;
   HalFile parseFile_;
   uint32_t parseStartTime_ = 0;
 
