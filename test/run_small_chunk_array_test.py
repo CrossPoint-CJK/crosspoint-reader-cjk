@@ -22,6 +22,10 @@ def main() -> int:
     if compiler is None:
         print("No host C++ compiler found", file=sys.stderr)
         return 1
+    parsed = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.h").read_text(encoding="utf-8")
+    if "using WordWidths = SmallChunkArray<uint16_t, 512>;" not in parsed:
+        print("ParsedText.h: WordWidths must stay SmallChunkArray<uint16_t, 512>", file=sys.stderr)
+        return 1
     with tempfile.TemporaryDirectory(prefix="chunk-array-") as temp_dir:
         binary = Path(temp_dir) / "ChunkArrayTest"
         build = subprocess.run(
