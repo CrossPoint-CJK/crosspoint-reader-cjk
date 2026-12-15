@@ -7,6 +7,7 @@
 
 #include "Epub.h"
 #include "ReaderRenderSpec.h"
+#include "SectionBuildFailure.h"
 
 class Page;
 class GfxRenderer;
@@ -71,6 +72,9 @@ class Section {
   uint32_t partialBytesConsumed_ = 0;
   uint32_t partialTotalBytes_ = 0;
   bool finalizeBuild();
+  // Records where the active build gave up (and logs free/maxAlloc under ENABLE_SERIAL_LOG).
+  void failBuild(section_build::FailSite site);
+  section_build::FailSite buildFailSite_ = section_build::FailSite::None;
   // Write the LUTs/anchor map (and, for a partial, the watermark trailer), patch the
   // header, stamp the version byte, and swap the tmp .bin over filePath.
   bool commitBuildFile(uint8_t version, uint32_t bytesConsumed, uint32_t totalBytes);
@@ -108,6 +112,8 @@ class Section {
   BuildResult buildSomeMore(int maxPages, int maxParseSteps = 0, size_t maxParseBytes = 0,
                             const std::function<bool()>& cancelFn = nullptr);
   bool isBuilding() const { return static_cast<bool>(build_); }
+  // Where the last build attempt gave up (section_build::FailSite::None if it did not fail).
+  section_build::FailSite lastBuildFailSite() const { return buildFailSite_; }
   bool isBuildComplete() const { return buildComplete_; }
   // Pages laid out since the current build started (diagnostics / progress).
   uint16_t builtPageCount() const { return builtPageCount_; }

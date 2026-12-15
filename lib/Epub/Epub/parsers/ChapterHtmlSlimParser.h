@@ -25,6 +25,12 @@ class Epub;
 #define MAX_WORD_SIZE 200
 
 class ChapterHtmlSlimParser {
+ public:
+  // Why parseStep() returned Error, so the section builder can distinguish a transient
+  // resource failure (retry) from a malformed document (report).
+  enum class ParseErrorReason : uint8_t { None, BufferAlloc, FileRead, Xml };
+
+ private:
   std::shared_ptr<Epub> epub;
   const std::string& filepath;
   GfxRenderer& renderer;
@@ -115,6 +121,7 @@ class ChapterHtmlSlimParser {
   XML_Parser xmlParser_ = nullptr;
   // One fallback notice per section, not one per parse step.
   bool parseBufferFallbackLogged_ = false;
+  ParseErrorReason parseErrorReason_ = ParseErrorReason::None;
   HalFile parseFile_;
   uint32_t parseStartTime_ = 0;
 
@@ -188,6 +195,7 @@ class ChapterHtmlSlimParser {
   // a smaller value so a single cooperative tick cannot hold the CPU/SD card
   // for a long stretch before reader input is checked again.
   ParseStatus parseStep(size_t maxBytes = 0);
+  ParseErrorReason parseErrorReason() const { return parseErrorReason_; }
   bool finishParse();  // flush the trailing page and tear down; returns true
   void abortParse();   // tear down without flushing (error / abandon)
 

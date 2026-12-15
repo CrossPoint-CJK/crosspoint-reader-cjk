@@ -107,6 +107,10 @@ class EpubReaderActivity final : public Activity {
   // Set when the lazy extension start failed, so loop() doesn't retry (and log) every
   // tick; the blocking extension in render() remains the fallback past the watermark.
   bool partialRebuildStartFailed = false;
+  // Bounded retries after a retryable Section build failure (drained heap / SD glitch):
+  // the reader keeps the section and restarts the build instead of declaring the book
+  // invalid. Reset when a build completes.
+  uint8_t sectionBuildRetryCount_ = 0;
   // Idle SD-font glyph prefetch: the next page whose glyphs were prewarmed by
   // runDeferredReaderWork(), and the font those glyphs belong to. Guards against
   // re-prewarming the same page on every loop pass and against warming glyphs for
