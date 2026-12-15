@@ -17,6 +17,10 @@
 #include <vector>
 
 #include "TokenCapacityGuard.h"
+
+// The width array must never ask for more than one 512 B block at a time: that is the
+// largest contiguous request the drained heap can still satisfy during layout.
+static_assert(WordWidths::kElementsPerBlock * sizeof(uint16_t) == 512, "word width blocks must stay at 512 B");
 #include "hyphenation/Hyphenator.h"
 
 // Arduino.h (pulled in via Logging.h) defines a function-like macro word(...).
@@ -676,6 +680,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
 
   const int pageWidth = viewportWidth;
   auto wordWidths = calculateWordWidths(renderer, fontId);
+  if (wordWidths.size() == 0) return;  // no width block: leave the tokens for a later pass
 
   std::vector<size_t> lineBreakIndices;
   if (hyphenationEnabled) {
@@ -699,23 +704,27 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   }
 }
 
-std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& renderer, const int fontId) {
-  std::vector<uint16_t> wordWidths;
-  // The reserve is a convenience, not a requirement: on a drained heap it would fail and
-  // abort the firmware, so it is only taken when the block is actually available.
-  const size_t reserveBytes = size() * sizeof(uint16_t);
-  if (reserveBytes <= heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)) wordWidths.reserve(size());
-
+WordWidths ParsedText::calculateWordWidths(const GfxRenderer& renderer, const int fontId) {
+  WordWidths wordWidths;
   for (size_t i = 0; i < size(); ++i) {
-    wordWidths.push_back(measureWordWidth(renderer, fontId, wordView(i), wordStyles[i], blockStyle.characterSpacing,
-                                          wordSpacingPercent));
+    // Each 512 B block holds 256 widths; a refused block stops measuring instead of
+    // aborting, and the caller lays out only the words that have a width.
+    if (i >= wordWidths.size() && !wordWidths.resize(wordWidths.size() + 1)) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Word width block refused: need=%u maxAlloc=%u measured=%u words=%u",
+              static_cast<unsigned>(SmallChunkArray<uint16_t, 512>::kElementsPerBlock * sizeof(uint16_t)),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), static_cast<unsigned>(i),
+              static_cast<unsigned>(size()));
+      break;
+    }
+    wordWidths[i] =
+        measureWordWidth(renderer, fontId, wordView(i), wordStyles[i], blockStyle.characterSpacing, wordSpacingPercent);
   }
-
   return wordWidths;
 }
 
 std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
-                                                  std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
+                                                  WordWidths& wordWidths, std::vector<bool>& continuesVec,
                                                   std::vector<bool>& noSpaceBeforeVec) {
   if (wordOffsets.empty()) {
     return {};
@@ -734,7 +743,8 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
     }
   }
 
-  const size_t totalWordCount = size();
+  // Words without a measured width (block refused) stay for a later pass.
+  const size_t totalWordCount = wordWidths.size();
 
   // DP table to store the minimum badness (cost) of lines starting at index i
   std::vector<int> dp(totalWordCount);
@@ -833,7 +843,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
 
 // Builds break indices while opportunistically splitting the word that would overflow the current line.
 std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, const int fontId,
-                                                            const int pageWidth, std::vector<uint16_t>& wordWidths,
+                                                            const int pageWidth, WordWidths& wordWidths,
                                                             std::vector<bool>& continuesVec,
                                                             std::vector<bool>& noSpaceBeforeVec) {
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
@@ -911,8 +921,7 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
 // Splits words[wordIndex] into prefix (adding a hyphen only when needed) and remainder when a legal breakpoint fits the
 // available width.
 bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availableWidth, const GfxRenderer& renderer,
-                                      const int fontId, std::vector<uint16_t>& wordWidths,
-                                      const bool allowFallbackBreaks) {
+                                      const int fontId, WordWidths& wordWidths, const bool allowFallbackBreaks) {
   // Guard against invalid indices or zero available width before attempting to split.
   if (availableWidth <= 0 || wordIndex >= size()) {
     return false;
@@ -989,9 +998,10 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
       return false;
     }
   }
-  if (wordWidths.size() + 1 > wordWidths.capacity() &&
-      !heapAllowsGrowth((wordWidths.capacity() > 0 ? wordWidths.capacity() : wordWidths.size() + 1) * 2 *
-                        sizeof(uint16_t))) {
+  // One more width only needs a block when the current one is full; admit that block
+  // before any mutation so a refusal leaves the word unsplit.
+  constexpr size_t kWidthBlockBytes = SmallChunkArray<uint16_t, 512>::kElementsPerBlock * sizeof(uint16_t);
+  if (!wordWidths.canAppendOne() && !heapAllowsGrowth(kWidthBlockBytes)) {
     ++tokenCapacityDrops_;
     return false;
   }
@@ -1044,18 +1054,21 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   // This lets the backtracking loop keep the entire prefix group ("200 Quadrat-") on one
   // line, while "kilometer" moves to the next line.
   // wordContinues[wordIndex] is intentionally left unchanged 鈥?the prefix keeps its original attachment.
-  wordContinues.insert(wordContinues.begin() + wordIndex + 1, false);
-  wordNoSpaceBefore.insert(wordNoSpaceBefore.begin() + wordIndex + 1, false);
-
-  // Update cached widths to reflect the new prefix/remainder pairing.
-  wordWidths[wordIndex] = static_cast<uint16_t>(chosenWidth);
+  // The width slot goes first: if the block for it cannot be taken, the word stays whole
+  // and none of the token vectors below have been touched yet.
   const uint16_t remainderWidth =
       measureWordWidth(renderer, fontId, remainder, style, blockStyle.characterSpacing, wordSpacingPercent);
-  wordWidths.insert(wordWidths.begin() + wordIndex + 1, remainderWidth);
+  if (!wordWidths.insert(wordIndex + 1, remainderWidth)) {
+    ++tokenCapacityDrops_;
+    return false;
+  }
+  wordWidths[wordIndex] = static_cast<uint16_t>(chosenWidth);
+  wordContinues.insert(wordContinues.begin() + wordIndex + 1, false);
+  wordNoSpaceBefore.insert(wordNoSpaceBefore.begin() + wordIndex + 1, false);
   return true;
 }
 
-void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const std::vector<uint16_t>& wordWidths,
+void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const WordWidths& wordWidths,
                              const std::vector<bool>& continuesVec, const std::vector<bool>& noSpaceBeforeVec,
                              const std::vector<size_t>& lineBreakIndices,
                              const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
