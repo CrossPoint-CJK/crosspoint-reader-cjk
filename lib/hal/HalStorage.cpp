@@ -3,6 +3,7 @@
 
 #include <FS.h>  // need to be included before SdFat.h for compatibility with FS.h's File class
 #include <Logging.h>
+#include <Memory.h>
 #include <OomSafeNet.h>
 #include <SDCardManager.h>
 
@@ -81,7 +82,14 @@ HalFile& HalFile::operator=(HalFile&&) = default;
 
 HalFile HalStorage::open(const char* path, const oflag_t oflag) {
   StorageLock lock;  // ensure thread safety for the duration of this function
-  return HalFile(std::make_unique<HalFile::Impl>(SDCard.open(path, oflag)));
+  // nothrow: a handle is taken in low-heap paths (font glyph overflow), and a throwing
+  // make_unique aborted the device when the largest block could not fit the Impl.
+  auto impl = makeUniqueNoThrow<HalFile::Impl>(SDCard.open(path, oflag));
+  if (!impl) {
+    LOG_ERR("HAL", "OOM: file handle for %s", path);
+    return HalFile();
+  }
+  return HalFile(std::move(impl));
 }
 
 bool HalStorage::mkdir(const char* path, const bool pFlag) { HAL_STORAGE_WRAPPED_CALL(mkdir, path, pFlag); }
@@ -121,9 +129,20 @@ bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFi
   OomSafeNet::CriticalSection criticalSection;
   StorageLock lock;  // ensure thread safety for the duration of this function
   FsFile fsFile;
-  bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
-  file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
-  return ok;
+  const bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
+  if (!ok) {
+    file = HalFile();
+    return false;
+  }
+  // nothrow: see open(); a failed handle allocation must be a false return, not an abort.
+  auto impl = makeUniqueNoThrow<HalFile::Impl>(std::move(fsFile));
+  if (!impl) {
+    LOG_ERR("HAL", "OOM: file handle for %s", path);
+    file = HalFile();
+    return false;
+  }
+  file = HalFile(std::move(impl));
+  return true;
 }
 
 bool HalStorage::openFileForRead(const char* moduleName, const std::string& path, HalFile& file) {
@@ -138,9 +157,19 @@ bool HalStorage::openFileForWrite(const char* moduleName, const char* path, HalF
   OomSafeNet::CriticalSection criticalSection;
   StorageLock lock;  // ensure thread safety for the duration of this function
   FsFile fsFile;
-  bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);
-  file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
-  return ok;
+  const bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);
+  if (!ok) {
+    file = HalFile();
+    return false;
+  }
+  auto impl = makeUniqueNoThrow<HalFile::Impl>(std::move(fsFile));
+  if (!impl) {
+    LOG_ERR("HAL", "OOM: file handle for %s", path);
+    file = HalFile();
+    return false;
+  }
+  file = HalFile(std::move(impl));
+  return true;
 }
 
 bool HalStorage::openFileForWrite(const char* moduleName, const std::string& path, HalFile& file) {

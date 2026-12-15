@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 #include <HeapInventory.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <OomSafeNet.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>
@@ -242,6 +243,7 @@ void SdCardFont::freeStyleAll(PerStyle& s) {
 // --- Global free/cleanup ---
 
 void SdCardFont::freeAll() {
+  residentFile_ = HalFile();
   delete[] advanceScratch_;
   advanceScratch_ = nullptr;
   advanceScratchCapacity_ = 0;
@@ -904,6 +906,13 @@ bool SdCardFont::load(const char* path) {
   }
 
   loaded_ = true;
+
+  // Keep the handle resident: the glyph overflow path reads from it instead of opening a
+  // file per miss (the throwing handle allocation aborted at maxAlloc=36).
+  if (!residentFile_.isOpen() && !Storage.openFileForRead("SDCF", filePath_, residentFile_)) {
+    LOG_ERR("SDCF", "Resident .cpfont handle unavailable: %s", filePath_);
+    residentFile_ = HalFile();
+  }
 
   LOG_DBG("SDCF", "Loaded: %s (v%u, %u styles)", path, CPFONT_VERSION, styleCount_);
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
@@ -1682,11 +1691,10 @@ bool SdCardFont::getGlyphMetrics(uint32_t codepoint, uint8_t style, EpdGlyph* ou
 
   HalFile localFile;
   HalFile* file = metricsFile;
-  if (!file) {
+  if (file == nullptr && residentFile_.isOpen()) file = &residentFile_;
+  if (file == nullptr || !*file) {
     if (!Storage.openFileForRead("SDCF", filePath_, localFile)) return false;
     file = &localFile;
-  } else if (!*file && !Storage.openFileForRead("SDCF", filePath_, *file)) {
-    return false;
   }
   const uint32_t fileOffset = s.glyphsFileOffset + static_cast<uint32_t>(glyphIndex) * sizeof(EpdGlyph);
   const bool readOk = file->seekSet(fileOffset) &&
@@ -2010,10 +2018,18 @@ const EpdGlyph* SdCardFont::onGlyphMiss(void* ctx, uint32_t codepoint) {
   // retain the existing metadata read before loading the bitmap.
   HalFile localFile;
   HalFile* file = self->overflowFile_;
-  if (!file) file = &localFile;
-  if (!*file && !Storage.openFileForRead("SDCF", self->filePath_, *file)) {
+  if (file != nullptr && !*file && !Storage.openFileForRead("SDCF", self->filePath_, *file)) {
     LOG_ERR("SDCF", "Overflow: failed to open .cpfont");
     return nullptr;
+  }
+  if (file == nullptr) {
+    // The resident handle was opened at load; only fall back to a scoped open when it is
+    // unavailable (load-time OOM), and that open is nothrow now.
+    file = self->residentFile_.isOpen() ? &self->residentFile_ : &localFile;
+    if (!*file && !Storage.openFileForRead("SDCF", self->filePath_, localFile)) {
+      LOG_ERR("SDCF", "Overflow: failed to open .cpfont");
+      return nullptr;
+    }
   }
   const auto timedSeek = [&](uint32_t offset) {
 #if SDCF_OVERFLOW_INSTRUMENTATION
