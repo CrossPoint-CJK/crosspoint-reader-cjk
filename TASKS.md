@@ -677,3 +677,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `e0921bcd`（dev-3）：`prewarm(uint32_t*)` 的 `styleResult < 0` 早退补 `[PW] prewarm exit reason=style-failed`；参数校验补 `[PW] exit reason=args`（此前失败日志在 `[SDCF]` 前缀下，按 `[PW] fail` 搜不到）。
 - 真机 `ex1`：`abort=0`、渲染 17/24、中位 4558ms、`MinFree 2308 / MaxAlloc_min 1588`。
 - 真因：`[SDCF] Failed to allocate mini bitmap (32270 / 37758 / 39123 bytes) for style 0`——**prewarm 需要一块 32~39 KB 连续 mini bitmap，而 maxAlloc 只有 5.3 KB**（`free` 有 17~37 KB，纯碎片问题）。另有 `Failed to allocate mapping array`。已派 dev-3 分块或分批预载。
+
+## mini bitmap 分块被阻（2026-12-14，待续）
+
+dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:149` 被当扁平指针消费（`&fontData->bitmap[glyph->dataOffset]`），分块必须同时给 `EpdFontData` 加 `bitmapAt` 访问器（渲染热路径接口改动 + 回放对拍）；分批预载绕不过该寻址模型。
+
+已派两步走：①先引入 `bitmapAt` 访问器（实现仍是 `bitmap + offset`，零行为变化）+ 改所有消费点 + 回放对拍；②底层换 `SmallChunkArray<uint8_t,2048>`，单次分配 ≤2 KB。要求它先列出"必须连续指针"的消费点（一次性 memcpy/传驱动），这类点是第二步成立的关键。
