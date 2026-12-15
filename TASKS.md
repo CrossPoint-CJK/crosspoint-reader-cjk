@@ -665,3 +665,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `b743883d`（dev-3）：查清扫描期 `renderText` 只登记不绘制（`GfxRenderer.cpp:1346`），`recordText` 按字体分流到 `sdScan_`/`scanGroups_`；`[PW] scan end` 增加 `toSd/toGroups`。
 - 真机 `sc1`：empty-scan 页 `toSd=0 toGroups=0`（**根本没有文本流经扫描**）；`prewarm-failed` 页 `toSd=194~196 glyphs=108~136`（登记了但 prewarm 失败）。
 - `abort=1`、渲染 13/24、中位 4447ms、`MinFree 1288 / MaxAlloc_min 1076`；崩点 `request=128 maxAlloc=108 depth=2` = `Page::elements`（`std::vector<PageElement*>`，32 指针）扩容。已派 dev-2 改 `SmallChunkArray<PageElement*,512>`。
+
+## Page::elements 分块（2026-12-14，master，gate 6/6）
+
+- `d1c113b9`（dev-2）：`Page::elements` → `SmallChunkArray<PageElement*,512>`，带 reserve 与 emplace 失败清理。
+- 真机 `el1` `abort=0` 13/24 中位 4520ms；`el2` `abort=0` 17/24 中位 4761ms、`MaxAlloc_min 164`。
+- 真瓶颈：`prewarm` 每页 `reason=prewarm-failed glyphs≈130 toSd≈200`，且**日志里没有 `[PW] fail reason` 行**（走了未打日志的早退分支）。溢出缓存呈两极：快页 `reads=18 seek_ms=14`（bw_render ~0.1s）、慢页 `reads=213 seek_ms=1820`（bw_render 3.7~4.8s）。已派 dev-3 给 `prewarm()` 所有早退分支加 reason 日志并修掉真原因。
