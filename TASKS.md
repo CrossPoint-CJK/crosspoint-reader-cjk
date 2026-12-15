@@ -653,3 +653,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `6ddf0fad`（dev-2）：`extractLine` 的 soft-hyphen 分支改栈缓冲，热路径不再每词 `std::string`。
 - 真机连续三轮 `abort=0`：`sh1` 13/24 中位 4580ms、`sh2` 11/24 中位 4081ms、`sh3` 18/24 中位 4508ms；`MinFree 1320~1520 / MaxAlloc_min 628~1780`。
 - 瓶颈已从内存转为速度：`Page render: prewarm=112ms bw_render=4547ms display=46ms`，且每页 `[ERS] SD font prewarm unavailable`；`[SDCF] overflow page ... misses=224 reads=220 seek_ms=2085`——每页 220 次 SD 读。已派 dev-3 查 `endScanAndPrewarm` 返回 false 的原因并修 prewarm/overflow 策略。
+
+## prewarm 失败原因可视化 + 复用 codepoints 缓冲（2026-12-14，master，gate 6/6）
+
+- `8acc8576`（dev-3）：`endScanAndPrewarm` 每页打 `[PW] scan end result/reason(ok|no-font|prewarm-failed|cancel|empty-scan)/glyphs/maxAlloc`；`SdCardFont::prewarm(const char*)` 的每页 ~1 KB codepoints 缓冲改为复用 `advanceScratch_`。
+- 真机 `pr1`：`abort=0`、**中位 1872ms（当前最快）**、渲染 12/24、`prewarm_fail 5`、`MinFree 316 / MaxAlloc_min 1524`；`overflow` 统计从 220 reads/2085ms seek 降到 11~17 reads/7~14ms seek；快页 52~99ms、慢页 1.6~3.6s。
+- 新发现：**24 页中 20 页 `reason=empty-scan glyphs=0`**——扫描阶段没采到码点，prewarm 直接不做。已派 dev-3 查原因（命中缓存不再登记 / 开关未开 / 时序错）。
