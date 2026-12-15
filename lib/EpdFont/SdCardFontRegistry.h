@@ -2,16 +2,18 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
+// One installed .cpfont per size is resident from boot, so the entry keeps only the
+// filename (a pointer plus two bytes) and the full path is rebuilt on demand.
 struct SdCardFontFileInfo {
-  std::string path;   // v4 on-disk naming: "/<root>/<Family>/<Family>_<size>.cpfont"
-                      // where <root> is "/.fonts" (preferred, hidden) or "/fonts" (visible).
-                      // e.g. "/.fonts/NotoSansCJK/NotoSansCJK_14.cpfont"
-  uint8_t pointSize;  // parsed from filename: 14
-  uint8_t style;      // always 0 in v4 (all 4 styles bundled in one file);
-                      // kept for potential future formats
+  std::unique_ptr<char[]> name;  // file name inside the family directory, e.g. "NotoSansCJK_14.cpfont"
+  uint8_t pointSize;             // parsed from filename: 14
+  uint8_t style;                 // always 0 in v4 (all 4 styles bundled in one file)
 };
 
 struct SdCardFontFamilyInfo {
@@ -21,8 +23,26 @@ struct SdCardFontFamilyInfo {
   inline static constexpr std::array<uint8_t, 4> READER_POINT_SIZES = {14, 16, 18, 22};
   inline static constexpr std::array<uint8_t, 4> LEGACY_READER_POINT_SIZES = {12, 14, 16, 18};
 
-  std::string name;  // directory name, e.g. "NotoSansCJK"
+  static constexpr size_t PATH_BUFFER_SIZE = 160;
+
+  std::string name;            // directory name, e.g. "NotoSansCJK"
+  const char* root = nullptr;  // "/.fonts" or "/fonts" (static storage, not owned)
   std::vector<SdCardFontFileInfo> files;
+  bool loose = false;  // preview entries: file.name already holds the full path
+
+  // Rebuild the on-disk path for `file` into `out`; false when it does not fit.
+  bool filePath(const SdCardFontFileInfo& file, char* out, const size_t outSize) const {
+    if (!file.name) return false;
+    int n;
+    if (loose) {
+      n = snprintf(out, outSize, "%s", file.name.get());
+    } else if (root) {
+      n = snprintf(out, outSize, "%s/%s/%s", root, name.c_str(), file.name.get());
+    } else {
+      return false;
+    }
+    return n > 0 && static_cast<size_t>(n) < outSize;
+  }
 
   const SdCardFontFileInfo* findFile(uint8_t size, uint8_t style = 0) const;
   const SdCardFontFileInfo* findClosestReaderSize(uint8_t fontSizeEnum, uint8_t style = 0) const;

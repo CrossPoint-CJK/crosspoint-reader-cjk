@@ -55,6 +55,7 @@ run_sd_font_ui_metrics_only_test.py
 run_sd_ui_font_largest_first_test.py
 run_sd_ui_font_latin_preference_test.py
 run_sd_ui_font_low_heap_bitmap_budget_test.py
+run_sd_font_registry_layout_test.py
 run_sd_ui_font_same_family_size_fallback_test.py
 run_settings_tab_list_refresh_test.py
 run_text_fallback_scale_test.py
