@@ -329,7 +329,12 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     LOG_ERR("PGE", "Invalid footnote count %u", fnCount);
     return nullptr;
   }
-  page->footnotes.resize(fnCount);
+  // A refused block must fail the page: the old unchecked resize left footnotes empty and
+  // the loop below wrote through a null block pointer (Store access fault in FatFile).
+  if (!page->footnotes.resize(fnCount)) {
+    LOG_ERR("PGE", "Deserialization failed: could not store %u footnotes", fnCount);
+    return nullptr;
+  }
   for (uint16_t i = 0; i < fnCount; i++) {
     auto& entry = page->footnotes[i];
     if (file.read(entry.number, sizeof(entry.number)) != sizeof(entry.number) ||

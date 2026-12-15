@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -187,8 +188,14 @@ class SmallChunkArray {
 
   std::size_t size() const { return size_; }
   std::size_t blockCount() const { return blockCount_; }
-  T& operator[](const std::size_t index) { return blockFor(index)[index % kElementsPerBlock]; }
-  const T& operator[](const std::size_t index) const { return blockFor(index)[index % kElementsPerBlock]; }
+  T& operator[](const std::size_t index) {
+    assert(index < size_ && table_ != nullptr);
+    return blockFor(index)[index % kElementsPerBlock];
+  }
+  const T& operator[](const std::size_t index) const {
+    assert(index < size_ && table_ != nullptr);
+    return blockFor(index)[index % kElementsPerBlock];
+  }
 
  private:
   static constexpr std::size_t kMaxBlocks = 64;
