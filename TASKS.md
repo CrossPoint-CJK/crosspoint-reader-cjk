@@ -647,3 +647,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `a71b2426`（dev-2）：`processLine`/`PageLine`/`TextSettingsPreview` 改用 `unique_ptr<TextBlock>`，全仓库 `shared_ptr<TextBlock>` 归零。
 - 真机 `uq1`：`abort=0`、渲染 23/24、中位 3667ms、`MinFree 1632 / MaxAlloc_min 2804`；`uq2`：`abort=1`。
 - 新崩点：`request=128 maxAlloc=116`，`ParsedText.cpp:1463 → ChapterHtmlSlimParser.cpp:1542`；根因是 `extractLine` 里 soft-hyphen 分支的每词 `std::string cleaned(word)`。已派 dev-2 改栈缓冲 + 清剩余热路径 `std::string`。
+
+## 每词 string 清掉后：连续三轮无 abort（2026-12-14，master，gate 6/6）
+
+- `6ddf0fad`（dev-2）：`extractLine` 的 soft-hyphen 分支改栈缓冲，热路径不再每词 `std::string`。
+- 真机连续三轮 `abort=0`：`sh1` 13/24 中位 4580ms、`sh2` 11/24 中位 4081ms、`sh3` 18/24 中位 4508ms；`MinFree 1320~1520 / MaxAlloc_min 628~1780`。
+- 瓶颈已从内存转为速度：`Page render: prewarm=112ms bw_render=4547ms display=46ms`，且每页 `[ERS] SD font prewarm unavailable`；`[SDCF] overflow page ... misses=224 reads=220 seek_ms=2085`——每页 220 次 SD 读。已派 dev-3 查 `endScanAndPrewarm` 返回 false 的原因并修 prewarm/overflow 策略。
