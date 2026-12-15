@@ -763,3 +763,16 @@ Panic reason: abort() at PC 0x421ca417
 
 - `15b9aa22`（dev-2）：`addWord` 的 NFC 组合改栈缓冲，消除每词 `std::string`；真机复测后该崩点消失。
 - 真机 `fix1` 又露下一处：`[OOM] request=80 maxAlloc=36 free=456 depth=1` → `GlobalNew.cpp:15 → HalFile::Impl unique_ptr → SdCardFont.cpp:2014`（overflow 字形读取时现开 `.cpfont` 文件，抛出版分配）。已派 dev-2 把 `overflowFile_` 改为字体加载时常驻 + 开文件前加头寸门禁。
+
+## overflow 文件常驻 + 新崩点（2026-12-15，master，gate 6/6）
+
+- `9552026a`（dev-2）：`.cpfont` 常驻句柄 + `HalFile` 分配改 nothrow；字形 overflow 不再每次现开文件。真机验证：`SdCardFont.cpp:2014` 崩点消失。
+- 真机 `fix2`：`abort=0`（按脚本口径）、渲染 21/24、中位 2296ms；但**出现新的 panic**（脚本未计入，因为它只统计 `abort()` 文本）：
+  ```
+  [OOM] request=512 maxAlloc=452 free=1852 depth=2
+  Guru Meditation: Store access fault
+  栈帧: SdFat FatFile.cpp:846 ← HalStorage.cpp:207 ← Page.cpp:335 ← Section.cpp:905
+  ```
+  疑为分配失败返回 nullptr 未检查即当读缓冲使用。已派 dev-2 定位 512 B 请求来源并逐个检查返回值。
+- 并派 dev-3 评估“布局期应急预留区”（`OomSafeNet` tier1 接线），以终结“每修一处又露一处”的循环。
+- 工具：新增仅测试环境编译的 `CMD:READ:<path>`（`src/main.cpp`），用于从 SD 拉取 `/crash_report.txt`。
