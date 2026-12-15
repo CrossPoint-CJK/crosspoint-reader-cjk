@@ -1053,6 +1053,8 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
                         bool metadataOnly, CancellationCallback isCancelled, const void* cancellationContext) {
   if (!loaded_ || !codepoints || !codepointCapacity || cpCount > codepointCapacity ||
       codepointCapacity > MAX_PAGE_GLYPHS) {
+    LOG_ERR("PW", "prewarm exit reason=args glyphs=%u cap=%u loaded=%d", static_cast<unsigned>(cpCount),
+            static_cast<unsigned>(codepointCapacity), loaded_ ? 1 : 0);
     return PREWARM_FAILED;
   }
   // Prewarm allocates a glyph arena plus kern tables. Under a drained heap the storage
@@ -1069,7 +1071,7 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
     LOG_ERR("PW", "fail reason=alloc need=%u maxAlloc=%u free=%u glyphs=%u", static_cast<unsigned>(prewarmNeed),
             static_cast<unsigned>(maxBlock), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
             static_cast<unsigned>(cpCount));
-    return PREWARM_FAILED;
+    return PREWARM_FAILED;  // logged above with the real need
   }
   if (cancellationRequested(isCancelled, cancellationContext)) {
     LOG_INF("PW", "fail reason=timeout need=0 maxAlloc=%u free=%u glyphs=0",
@@ -1159,7 +1161,14 @@ int SdCardFont::prewarm(uint32_t* codepoints, uint32_t cpCount, uint32_t codepoi
     if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
     const int styleResult = prewarmStyle(si, codepoints, cpCount, metadataOnly);
     if (prewarmCancelled_) return finish(PREWARM_CANCELLED);
-    if (styleResult < 0) return finish(PREWARM_FAILED);
+    if (styleResult < 0) {
+      // The per-style failure already logged its own [SDCF] line; name it here too so the
+      // [PW] stream alone shows which style ended the prewarm.
+      LOG_ERR("PW", "prewarm exit reason=style-failed style=%u maxAlloc=%u free=%u glyphs=%u",
+              static_cast<unsigned>(si), static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(cpCount));
+      return finish(PREWARM_FAILED);
+    }
     totalMissed += styleResult;
   }
 
