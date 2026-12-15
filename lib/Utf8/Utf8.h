@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #define REPLACEMENT_GLYPH 0xFFFD
 
 uint32_t utf8NextCodepoint(const unsigned char** string);
@@ -17,6 +19,14 @@ void utf8TruncateChars(std::string& str, size_t numChars);
 // Needed because the device fonts have no combining-mark positioning, so text
 // stored in NFD (e.g. some EPUB chapter titles) otherwise renders broken.
 std::string utf8ComposeNfc(const std::string& in);
+
+// True when any codepoint in `in` is a combining mark. Callers use this to skip the NFC
+// pass entirely for ordinary words (no allocation, no codepoint walk in the common case).
+bool utf8HasCombiningMark(std::string_view in);
+// Writes the NFC-composed form of `in` into `out` (NUL-terminated) and returns the byte
+// length, or 0 when it does not fit. Composition never grows the text, so a buffer of
+// in.size() + 1 always suffices. Never allocates.
+size_t utf8ComposeNfcTo(std::string_view in, char* out, size_t outCapacity);
 
 // Truncate a raw char buffer to the last complete UTF-8 codepoint boundary.
 // Returns the new length (<= len). If the buffer ends mid-sequence, the

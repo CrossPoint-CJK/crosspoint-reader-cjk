@@ -81,14 +81,14 @@ for needle in (
     "TokenCapacityGuard::canGrow(newCapacity, maxBlock)",
     "tokenCapacityExhausted_ = true",
     "bool ParsedText::heapAllowsGrowth(const size_t bytes)",
-    "size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity)",
+    "size_t cjkCharacterBreakByteOffsets(const std::string_view text, uint16_t* offsets, const size_t capacity)",
     "if (!ensureTokenCapacity(breakCount + 1)) return;",
     # pushWord, hyphenation and addWord must grow the token arrays through the same gate,
     # or the single-token path bypasses admission entirely.
     "if (!reserveTokens(size() + 1)) return;",
     "if (!reserveTokens(size() + 1)) return false;",
     "if (!TokenCapacityGuard::canGrow(newCapacity, maxBlock))",
-    "if (!ensureTokenCapacity(word.length())) return;",
+    "if (!ensureTokenCapacity(word.size())) return;",
 ):
     if needle not in PARSED:
         raise SystemExit(f"ParsedText is missing the guarded growth path: {needle}")
