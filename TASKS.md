@@ -683,3 +683,8 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:149` 被当扁平指针消费（`&fontData->bitmap[glyph->dataOffset]`），分块必须同时给 `EpdFontData` 加 `bitmapAt` 访问器（渲染热路径接口改动 + 回放对拍）；分批预载绕不过该寻址模型。
 
 已派两步走：①先引入 `bitmapAt` 访问器（实现仍是 `bitmap + offset`，零行为变化）+ 改所有消费点 + 回放对拍；②底层换 `SmallChunkArray<uint8_t,2048>`，单次分配 ≤2 KB。要求它先列出"必须连续指针"的消费点（一次性 memcpy/传驱动），这类点是第二步成立的关键。
+
+## bitmap 访问器（第一步）（2026-12-14，master，gate 6/6）
+
+- `d6b6fcda`（dev-3）：`EpdFontData` 新增 `bitmapAt` 函数指针 + `glyphBitmap()` 访问器（未装 resolver 时等价 `bitmap + offset`）；`GfxRenderer.cpp:263`、`FontDecompressor.cpp:149` 两个单字形消费点改走访问器；`FontDecompressor.cpp:78`（压缩组整块 inflate 源）确认仅内置压缩字体使用、与 SD 位图块链无关，保持原样并列入清单。主机 `BITMAP_ACCESSOR_OK` 进 gate。
+- 已派第二步：mini bitmap 底层换 `SmallChunkArray<uint8_t,2048>`，单次分配 ≤2 KB。
