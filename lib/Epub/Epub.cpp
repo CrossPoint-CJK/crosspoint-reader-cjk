@@ -672,6 +672,8 @@ void writeNoThumbnailMarker(const std::string& path) {
 }
 }  // namespace
 
+void Epub::markThumbnailUnavailable(int height) const { writeNoThumbnailMarker(getThumbBmpPath(height)); }
+
 bool Epub::generateThumbBmp(int height) const {
   // Already generated, return true
   if (Storage.exists(getThumbBmpPath(height).c_str())) {

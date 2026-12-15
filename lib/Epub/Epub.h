@@ -58,6 +58,9 @@ class Epub {
   std::string getThumbBmpPath() const;
   std::string getThumbBmpPath(int height) const;
   bool generateThumbBmp(int height) const;
+  // Writes the persistent "no thumbnail" marker without loading the book. Home uses it
+  // when the heap cannot take the decoder, so the metadata/zip read is skipped entirely.
+  void markThumbnailUnavailable(int height) const;
   uint8_t* readItemContentsToBytes(const std::string& itemHref, size_t* size = nullptr,
                                    bool trailingNullByte = false) const;
   bool readItemContentsToStream(const std::string& itemHref, Print& out, size_t chunkSize, bool allowEarlyStop = false,
