@@ -390,8 +390,7 @@ void ParsedText::eraseFront(const size_t count) {
   // silently dropping words.
   {
     WordArena rebuilt;
-    std::vector<uint32_t> newOffsets;
-    newOffsets.reserve(totalWords - count);
+    SmallChunkArray<uint32_t, 512> newOffsets;
     bool rebuiltOk = true;
     for (size_t i = count; i < totalWords; ++i) {
       uint32_t offset = 0;
@@ -399,7 +398,10 @@ void ParsedText::eraseFront(const size_t count) {
         rebuiltOk = false;
         break;
       }
-      newOffsets.push_back(offset);
+      if (!newOffsets.push_back(offset)) {
+        rebuiltOk = false;
+        break;
+      }
     }
     if (rebuiltOk) {
       wordArena = std::move(rebuilt);
@@ -670,7 +672,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   auto wordWidths = calculateWordWidths(renderer, fontId);
   if (wordWidths.size() == 0) return;  // no width block: leave the tokens for a later pass
 
-  std::vector<size_t> lineBreakIndices;
+  LineBreaks lineBreakIndices;
   if (hyphenationEnabled) {
     // Use greedy layout that can split words mid-loop when a hyphenated prefix fits.
     lineBreakIndices =
@@ -678,6 +680,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   } else {
     lineBreakIndices = computeLineBreaks(renderer, fontId, pageWidth, wordWidths, wordContinues, wordNoSpaceBefore);
   }
+  if (lineBreakIndices.empty()) return;  // no break block admitted: keep the tokens for a later pass
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
 
   for (size_t i = 0; i < lineCount; ++i) {
@@ -711,11 +714,11 @@ WordWidths ParsedText::calculateWordWidths(const GfxRenderer& renderer, const in
   return wordWidths;
 }
 
-std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
-                                                  WordWidths& wordWidths, const TokenFlags& continuesVec,
-                                                  const TokenFlags& noSpaceBeforeVec) {
+LineBreaks ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
+                                         WordWidths& wordWidths, const TokenFlags& continuesVec,
+                                         const TokenFlags& noSpaceBeforeVec) {
   if (wordOffsets.empty()) {
-    return {};
+    return LineBreaks{};
   }
 
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
@@ -735,9 +738,15 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
   const size_t totalWordCount = wordWidths.size();
 
   // DP table to store the minimum badness (cost) of lines starting at index i
-  std::vector<int> dp(totalWordCount);
+  SmallChunkArray<int, 512> dp;
   // 'ans[i]' stores the index 'j' of the *last word* in the optimal line starting at 'i'
-  std::vector<size_t> ans(totalWordCount);
+  SmallChunkArray<size_t, 512> ans;
+  if (!dp.resize(totalWordCount) || !ans.resize(totalWordCount)) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Line break table refused: words=%u maxAlloc=%u", static_cast<unsigned>(totalWordCount),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return LineBreaks{};
+  }
 
   // Base Case
   dp[totalWordCount - 1] = 0;
@@ -810,7 +819,7 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
   }
 
   // Stores the index of the word that starts the next line (last_word_index + 1)
-  std::vector<size_t> lineBreakIndices;
+  LineBreaks lineBreakIndices;
   size_t currentWordIndex = 0;
 
   while (currentWordIndex < totalWordCount) {
@@ -822,7 +831,12 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
       nextBreakIndex = currentWordIndex + 1;
     }
 
-    lineBreakIndices.push_back(nextBreakIndex);
+    if (!lineBreakIndices.push_back(nextBreakIndex)) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Line break block refused: words=%u maxAlloc=%u", static_cast<unsigned>(totalWordCount),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      break;
+    }
     currentWordIndex = nextBreakIndex;
   }
 
@@ -830,13 +844,12 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
 }
 
 // Builds break indices while opportunistically splitting the word that would overflow the current line.
-std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, const int fontId,
-                                                            const int pageWidth, WordWidths& wordWidths,
-                                                            const TokenFlags& continuesVec,
-                                                            const TokenFlags& noSpaceBeforeVec) {
+LineBreaks ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
+                                                   WordWidths& wordWidths, const TokenFlags& continuesVec,
+                                                   const TokenFlags& noSpaceBeforeVec) {
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
 
-  std::vector<size_t> lineBreakIndices;
+  LineBreaks lineBreakIndices;
   size_t currentIndex = 0;
   bool isFirstLine = true;
 
@@ -899,7 +912,12 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
       --currentIndex;
     }
 
-    lineBreakIndices.push_back(currentIndex);
+    if (!lineBreakIndices.push_back(currentIndex)) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Line break block refused: words=%u maxAlloc=%u", static_cast<unsigned>(wordWidths.size()),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      break;
+    }
     isFirstLine = false;
   }
 
@@ -1062,7 +1080,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
 
 void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const WordWidths& wordWidths,
                              const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec,
-                             const std::vector<size_t>& lineBreakIndices,
+                             const LineBreaks& lineBreakIndices,
                              const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
                              const GfxRenderer& renderer, const int fontId) {
   const size_t lineBreak = lineBreakIndices[breakIndex];
@@ -1071,6 +1089,9 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   const int firstLineIndent = resolveFirstLineIndent(breakIndex == 0, renderer, fontId);
 
+  // TextBlock takes flat vectors, so this line-sized storage cannot be block-chained:
+  // admit the single reserve instead of letting std::vector abort on OOM.
+  if (!heapAllowsGrowth(lineWordCount * (sizeof(std::string) + sizeof(EpdFontFamily::Style)))) return;
   // Build line data by moving from the original vectors using index range
   std::vector<std::string> lineWords;
   lineWords.reserve(lineWordCount);
@@ -1138,35 +1159,49 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   // BiDi processing: reorder words with UAX#9 in full-line context.
   visualOrderScratch.clear();
-  visualOrderScratch.reserve(lineWordCount);
   // Skip expensive visual-order resolution for pure LTR paragraphs that have no RTL words.
   const bool shouldResolveVisualOrder = blockStyle.isRtl || hasRtlWord;
-  const bool willReorder =
-      shouldResolveVisualOrder && BidiUtils::computeVisualWordOrder(lineWords, blockStyle.isRtl, visualOrderScratch);
+  // BidiUtils reserves nWords inside a flat vector; admit that block before calling it.
+  bool willReorder = false;
+  if (shouldResolveVisualOrder && heapAllowsGrowth(lineWordCount * sizeof(uint16_t))) {
+    visualOrderScratch.reserve(lineWordCount);
+    willReorder = BidiUtils::computeVisualWordOrder(lineWords, blockStyle.isRtl, visualOrderScratch);
+  }
 
+  if (!heapAllowsGrowth(lineWordCount * sizeof(int16_t))) return;
   std::vector<int16_t> lineXPos;
   lineXPos.reserve(lineWordCount);
 
   if (willReorder) {
-    reorderedWordsScratch.clear();
-    reorderedStylesScratch.clear();
+    const size_t reorderCount = visualOrderScratch.size();
     reorderedWidthsScratch.clear();
     reorderedContinuesScratch.clear();
     reorderedNoSpaceBeforeScratch.clear();
     reorderedFocusSuffixScratch.clear();
-    reorderedWordsScratch.reserve(visualOrderScratch.size());
-    reorderedStylesScratch.reserve(visualOrderScratch.size());
-    reorderedWidthsScratch.reserve(visualOrderScratch.size());
-    reorderedContinuesScratch.reserve(visualOrderScratch.size());
-    reorderedNoSpaceBeforeScratch.reserve(visualOrderScratch.size());
-    reorderedFocusSuffixScratch.reserve(visualOrderScratch.size());
+    const bool widthsOk = reorderedWidthsScratch.reserve(reorderCount);
+    const bool continuesOk = reorderedContinuesScratch.reserve(reorderCount);
+    const bool noSpaceOk = reorderedNoSpaceBeforeScratch.reserve(reorderCount);
+    const bool focusOk = reorderedFocusSuffixScratch.reserve(reorderCount);
+    if (!(widthsOk && continuesOk && noSpaceOk && focusOk)) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Reorder scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(reorderCount),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      return;
+    }
+    // Flat vectors for TextBlock: capacity is admitted here, so push_back cannot grow.
+    if (!heapAllowsGrowth(reorderCount * (sizeof(std::string) + sizeof(EpdFontFamily::Style)))) return;
+    reorderedWordsScratch.clear();
+    reorderedStylesScratch.clear();
+    reorderedWordsScratch.reserve(reorderCount);
+    reorderedStylesScratch.reserve(reorderCount);
 
-    for (size_t i = 0; i < visualOrderScratch.size(); ++i) {
+    bool scratchOk = true;
+    for (size_t i = 0; i < reorderCount; ++i) {
       const uint16_t src = visualOrderScratch[i];
       reorderedWordsScratch.push_back(std::move(lineWords[src]));
       reorderedStylesScratch.push_back(lineWordStyles[src]);
-      reorderedWidthsScratch.push_back(wordWidths[lastBreakAt + src]);
-      reorderedFocusSuffixScratch.push_back(wordIsFocusSuffix[lastBreakAt + src]);
+      scratchOk &= reorderedWidthsScratch.push_back(wordWidths[lastBreakAt + src]);
+      scratchOk &= reorderedFocusSuffixScratch.push_back(wordIsFocusSuffix[lastBreakAt + src]);
 
       // Continuation means "no break/gap between two adjacent logical tokens".
       // After visual reordering (common in RTL), an adjacent logical pair can appear
@@ -1184,8 +1219,14 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
           continues = true;
         }
       }
-      reorderedContinuesScratch.push_back(continues);
-      reorderedNoSpaceBeforeScratch.push_back(!continues && noSpaceBeforeVec[lastBreakAt + src]);
+      scratchOk &= reorderedContinuesScratch.push_back(continues);
+      scratchOk &= reorderedNoSpaceBeforeScratch.push_back(!continues && noSpaceBeforeVec[lastBreakAt + src]);
+    }
+    if (!scratchOk) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Reorder scratch push refused: words=%u maxAlloc=%u", static_cast<unsigned>(reorderCount),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      return;
     }
 
     int reorderedWordWidthSum = 0;
@@ -1373,7 +1414,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   }
 
   const auto isFocusSuffixAt = [&](const size_t idx) {
-    return willReorder ? reorderedFocusSuffixScratch[idx] : wordIsFocusSuffix[lastBreakAt + idx];
+    return (willReorder ? reorderedFocusSuffixScratch[idx] : wordIsFocusSuffix[lastBreakAt + idx]) != 0;
   };
 
   // Fast path: when no word on this line was split for focus reading, skip the merge work
@@ -1402,6 +1443,11 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   // Slow path: merge focus suffix tokens back into their preceding word entry so each
   // original word occupies one TextBlock slot. Splits are recorded as per-word annotations
   // applied at render time, cutting the token count significantly when the feature is active.
+  // Flat vectors for TextBlock: admit the single reserve before taking them.
+  if (!heapAllowsGrowth(lineWordCount * (sizeof(std::string) + sizeof(int16_t) + sizeof(EpdFontFamily::Style) +
+                                         sizeof(uint8_t) + sizeof(uint16_t)))) {
+    return;
+  }
   std::vector<std::string> outWords;
   std::vector<int16_t> outXPos;
   std::vector<EpdFontFamily::Style> outStyles;
