@@ -1089,21 +1089,32 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   const int firstLineIndent = resolveFirstLineIndent(breakIndex == 0, renderer, fontId);
 
-  // TextBlock takes flat vectors, so this line-sized storage cannot be block-chained:
-  // admit the single reserve instead of letting std::vector abort on OOM.
-  if (!heapAllowsGrowth(lineWordCount * (sizeof(std::string) + sizeof(EpdFontFamily::Style)))) return;
-  // Build line data by moving from the original vectors using index range
-  std::vector<std::string> lineWords;
-  lineWords.reserve(lineWordCount);
-  std::vector<EpdFontFamily::Style> lineWordStyles;
-  lineWordStyles.reserve(lineWordCount);
-
+  // Line columns are block-chained views; TextBlock copies them into its own arena.
+  TextBlockWords lineWords;
+  TextBlockStyles lineWordStyles;
+  if (!lineWords.reserve(lineWordCount) || !lineWordStyles.reserve(lineWordCount)) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Line scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return;
+  }
+  ownedLineTextScratch.clear();
   for (size_t i = 0; i < lineWordCount; ++i) {
-    std::string word(wordView(lastBreakAt + i));
+    std::string_view word = wordView(lastBreakAt + i);
     if (containsSoftHyphen(word)) {
-      stripSoftHyphensInPlace(word);
+      std::string cleaned(word);
+      stripSoftHyphensInPlace(cleaned);
+      const size_t slot = ownedLineTextScratch.size();
+      if (!ownedLineTextScratch.resize(slot + 1)) {
+        ++tokenCapacityDrops_;
+        LOG_ERR("PTX", "Line text scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        return;
+      }
+      ownedLineTextScratch[slot] = std::move(cleaned);
+      word = std::string_view(ownedLineTextScratch[slot].data(), ownedLineTextScratch[slot].size());
     }
-    lineWords.push_back(std::move(word));
+    lineWords.push_back(word);
     lineWordStyles.push_back(wordStyles[lastBreakAt + i]);
   }
 
@@ -1161,45 +1172,51 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   visualOrderScratch.clear();
   // Skip expensive visual-order resolution for pure LTR paragraphs that have no RTL words.
   const bool shouldResolveVisualOrder = blockStyle.isRtl || hasRtlWord;
-  // BidiUtils reserves nWords inside a flat vector; admit that block before calling it.
   bool willReorder = false;
-  if (shouldResolveVisualOrder && heapAllowsGrowth(lineWordCount * sizeof(uint16_t))) {
-    visualOrderScratch.reserve(lineWordCount);
-    willReorder = BidiUtils::computeVisualWordOrder(lineWords, blockStyle.isRtl, visualOrderScratch);
+  if (shouldResolveVisualOrder) {
+    if (!visualOrderScratch.reserve(lineWordCount)) {
+      ++tokenCapacityDrops_;
+      LOG_ERR("PTX", "Visual order scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    } else {
+      willReorder = BidiUtils::computeVisualWordOrder(lineWords, blockStyle.isRtl, visualOrderScratch);
+    }
   }
 
-  if (!heapAllowsGrowth(lineWordCount * sizeof(int16_t))) return;
-  std::vector<int16_t> lineXPos;
-  lineXPos.reserve(lineWordCount);
+  TextBlockXPos lineXPos;
+  if (!lineXPos.reserve(lineWordCount)) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Line xpos scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return;
+  }
 
   if (willReorder) {
     const size_t reorderCount = visualOrderScratch.size();
+    reorderedWordsScratch.clear();
+    reorderedStylesScratch.clear();
     reorderedWidthsScratch.clear();
     reorderedContinuesScratch.clear();
     reorderedNoSpaceBeforeScratch.clear();
     reorderedFocusSuffixScratch.clear();
+    const bool wordsOk = reorderedWordsScratch.reserve(reorderCount);
+    const bool stylesOk = reorderedStylesScratch.reserve(reorderCount);
     const bool widthsOk = reorderedWidthsScratch.reserve(reorderCount);
     const bool continuesOk = reorderedContinuesScratch.reserve(reorderCount);
     const bool noSpaceOk = reorderedNoSpaceBeforeScratch.reserve(reorderCount);
     const bool focusOk = reorderedFocusSuffixScratch.reserve(reorderCount);
-    if (!(widthsOk && continuesOk && noSpaceOk && focusOk)) {
+    if (!(wordsOk && stylesOk && widthsOk && continuesOk && noSpaceOk && focusOk)) {
       ++tokenCapacityDrops_;
       LOG_ERR("PTX", "Reorder scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(reorderCount),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
       return;
     }
-    // Flat vectors for TextBlock: capacity is admitted here, so push_back cannot grow.
-    if (!heapAllowsGrowth(reorderCount * (sizeof(std::string) + sizeof(EpdFontFamily::Style)))) return;
-    reorderedWordsScratch.clear();
-    reorderedStylesScratch.clear();
-    reorderedWordsScratch.reserve(reorderCount);
-    reorderedStylesScratch.reserve(reorderCount);
 
     bool scratchOk = true;
     for (size_t i = 0; i < reorderCount; ++i) {
       const uint16_t src = visualOrderScratch[i];
-      reorderedWordsScratch.push_back(std::move(lineWords[src]));
-      reorderedStylesScratch.push_back(lineWordStyles[src]);
+      scratchOk &= reorderedWordsScratch.push_back(lineWords[src]);
+      scratchOk &= reorderedStylesScratch.push_back(lineWordStyles[src]);
       scratchOk &= reorderedWidthsScratch.push_back(wordWidths[lastBreakAt + src]);
       scratchOk &= reorderedFocusSuffixScratch.push_back(wordIsFocusSuffix[lastBreakAt + src]);
 
@@ -1429,9 +1446,9 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   }
 
   if (!lineHasFocusSplit) {
-    // TextBlock flattens the vectors into its arena; they stay owned here and die at return.
-    auto block = std::make_shared<TextBlock>(lineWords, lineXPos, lineWordStyles, std::vector<uint8_t>{},
-                                             std::vector<uint16_t>{}, blockStyle);
+    // TextBlock flattens the chunked columns into its arena; they stay owned here and die at return.
+    auto block = std::make_shared<TextBlock>(lineWords, lineXPos, lineWordStyles, TextBlockFocusBoundary{},
+                                             TextBlockFocusSuffixX{}, blockStyle);
     if (!block->valid()) {
       LOG_ERR("PTX", "Dropping line: TextBlock arena allocation failed");
       return;
@@ -1443,26 +1460,41 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   // Slow path: merge focus suffix tokens back into their preceding word entry so each
   // original word occupies one TextBlock slot. Splits are recorded as per-word annotations
   // applied at render time, cutting the token count significantly when the feature is active.
-  // Flat vectors for TextBlock: admit the single reserve before taking them.
-  if (!heapAllowsGrowth(lineWordCount * (sizeof(std::string) + sizeof(int16_t) + sizeof(EpdFontFamily::Style) +
-                                         sizeof(uint8_t) + sizeof(uint16_t)))) {
+  TextBlockWords outWords;
+  TextBlockXPos outXPos;
+  TextBlockStyles outStyles;
+  TextBlockFocusBoundary outBoundaries;
+  TextBlockFocusSuffixX outSuffixX;
+  const bool outWordsOk = outWords.reserve(lineWordCount);
+  const bool outXPosOk = outXPos.reserve(lineWordCount);
+  const bool outStylesOk = outStyles.reserve(lineWordCount);
+  const bool outBoundariesOk = outBoundaries.reserve(lineWordCount);
+  const bool outSuffixXOk = outSuffixX.reserve(lineWordCount);
+  if (!(outWordsOk && outXPosOk && outStylesOk && outBoundariesOk && outSuffixXOk)) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Focus output scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return;
   }
-  std::vector<std::string> outWords;
-  std::vector<int16_t> outXPos;
-  std::vector<EpdFontFamily::Style> outStyles;
-  std::vector<uint8_t> outBoundaries;
-  std::vector<uint16_t> outSuffixX;
-  outWords.reserve(lineWordCount);
-  outXPos.reserve(lineWordCount);
-  outStyles.reserve(lineWordCount);
-  outBoundaries.reserve(lineWordCount);
-  outSuffixX.reserve(lineWordCount);
 
+  bool outOk = true;
   for (size_t i = 0; i < lineWordCount; i++) {
-    if (isFocusSuffixAt(i) && !outWords.empty()) {
-      // Focus suffix: merge string into the preceding bold-prefix entry.
-      outWords.back() += lineWords[i];
+    if (isFocusSuffixAt(i) && outWords.size() > 0) {
+      // Focus suffix: merge into the preceding bold-prefix entry (owned text keeps the view valid).
+      const size_t last = outWords.size() - 1;
+      const std::string_view prefix = outWords[last];
+      const std::string_view suffix = lineWords[i];
+      std::string merged(prefix);
+      merged.append(suffix.data(), suffix.size());
+      const size_t slot = ownedLineTextScratch.size();
+      if (!ownedLineTextScratch.resize(slot + 1)) {
+        ++tokenCapacityDrops_;
+        LOG_ERR("PTX", "Line text scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        return;
+      }
+      ownedLineTextScratch[slot] = std::move(merged);
+      outWords[last] = std::string_view(ownedLineTextScratch[slot].data(), ownedLineTextScratch[slot].size());
     } else {
       // Normal word: check for a following focus suffix to record the byte boundary.
       uint8_t boundary = 0;
@@ -1473,17 +1505,23 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
         const int suffixDelta = static_cast<int>(lineXPos[i + 1]) - static_cast<int>(lineXPos[i]);
         suffixX = static_cast<uint16_t>(suffixDelta > 0 ? suffixDelta : 0);
       }
-      outWords.push_back(std::move(lineWords[i]));
-      outXPos.push_back(lineXPos[i]);
+      outOk &= outWords.push_back(lineWords[i]);
+      outOk &= outXPos.push_back(lineXPos[i]);
       // For focus entries with a suffix, strip BOLD from the stored style.
       // Render re-applies it to the prefix portion only, via the boundary field.
       const EpdFontFamily::Style storedStyle =
           boundary > 0 ? static_cast<EpdFontFamily::Style>(lineWordStyles[i] & ~EpdFontFamily::BOLD)
                        : lineWordStyles[i];
-      outStyles.push_back(storedStyle);
-      outBoundaries.push_back(boundary);
-      outSuffixX.push_back(suffixX);
+      outOk &= outStyles.push_back(storedStyle);
+      outOk &= outBoundaries.push_back(boundary);
+      outOk &= outSuffixX.push_back(suffixX);
     }
+  }
+  if (!outOk) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Focus output push refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return;
   }
 
   auto block = std::make_shared<TextBlock>(outWords, outXPos, outStyles, outBoundaries, outSuffixX, blockStyle);

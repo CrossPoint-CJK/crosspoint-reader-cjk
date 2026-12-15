@@ -1,15 +1,20 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <new>
 
 // A small random-access array served from fixed-size blocks. The prewarm working arrays
 // (glyph mappings, read order, merge buffer) were flat and needed 1.3-1.7 KiB contiguous
 // while the device's largest free block was 0.6-1.3 KiB, so every prewarm failed. With
 // blocks of kBlockBytes no request is larger than one block, and running out of heap is a
 // plain `false` the caller can turn into PREWARM_FAILED instead of an abort.
+// The block-pointer table lives on the heap (grown 8..64 slots, max 512 B in a request)
+// so the object itself is three words: ParsedText holds a dozen of these arrays and an
+// inline 64-pointer table made sizeof(ParsedText) alone a 2928 B allocation.
 template <typename T, std::size_t kBlockBytes = 512>
 class SmallChunkArray {
  public:
@@ -17,9 +22,7 @@ class SmallChunkArray {
   static_assert(kElementsPerBlock > 0, "block must hold at least one element");
 
   SmallChunkArray() = default;
-  ~SmallChunkArray() {
-    for (std::size_t i = 0; i < blockCount_; ++i) delete[] blocks_[i];
-  }
+  ~SmallChunkArray() { reset(); }
   SmallChunkArray(const SmallChunkArray&) = delete;
   SmallChunkArray& operator=(const SmallChunkArray&) = delete;
   SmallChunkArray(SmallChunkArray&& other) noexcept { moveFrom(other); }
@@ -61,11 +64,28 @@ class SmallChunkArray {
     const std::size_t neededBlocks = (count + kElementsPerBlock - 1) / kElementsPerBlock;
     if (neededBlocks > kMaxBlocks) return false;
     while (blockCount_ < neededBlocks) {
+      if (!ensureTableSlot()) return false;
       T* block = new (std::nothrow) T[kElementsPerBlock]();
       if (block == nullptr) return false;
-      blocks_[blockCount_++] = block;
+      table_[blockCount_++] = block;
     }
     return true;
+  }
+
+  // Exchanges storage with another array without freeing or copying blocks.
+  void swap(SmallChunkArray& other) noexcept {
+    T** const table = table_;
+    table_ = other.table_;
+    other.table_ = table;
+    const std::uint8_t slots = tableSlots_;
+    tableSlots_ = other.tableSlots_;
+    other.tableSlots_ = slots;
+    const std::uint16_t blocks = blockCount_;
+    blockCount_ = other.blockCount_;
+    other.blockCount_ = blocks;
+    const std::uint32_t count = size_;
+    size_ = other.size_;
+    other.size_ = count;
   }
 
   // Appends one element; false when a block was needed and could not be taken.
@@ -155,10 +175,12 @@ class SmallChunkArray {
   const_iterator begin() const { return const_iterator(this, 0); }
   const_iterator end() const { return const_iterator(this, size_); }
 
-  // Frees every block and returns to the empty state.
+  // Frees every block and the pointer table, returning to the empty state.
   void reset() {
-    for (std::size_t i = 0; i < blockCount_; ++i) delete[] blocks_[i];
-    for (std::size_t i = 0; i < kMaxBlocks; ++i) blocks_[i] = nullptr;
+    for (std::size_t i = 0; i < blockCount_; ++i) delete[] table_[i];
+    delete[] table_;
+    table_ = nullptr;
+    tableSlots_ = 0;
     blockCount_ = 0;
     size_ = 0;
   }
@@ -170,35 +192,46 @@ class SmallChunkArray {
 
  private:
   static constexpr std::size_t kMaxBlocks = 64;
+  static constexpr std::size_t kInitialTableSlots = 8;
+
+  // Takes a free slot in the pointer table, growing it (8, 16, 32, 64 pointers) if full.
+  bool ensureTableSlot() {
+    if (blockCount_ < tableSlots_) return true;
+    if (tableSlots_ >= kMaxBlocks) return false;
+    const std::size_t newSlots =
+        tableSlots_ == 0 ? kInitialTableSlots : std::min<std::size_t>(kMaxBlocks, tableSlots_ * 2);
+    T** next = new (std::nothrow) T*[newSlots]();
+    if (next == nullptr) return false;
+    for (std::size_t i = 0; i < blockCount_; ++i) next[i] = table_[i];
+    delete[] table_;
+    table_ = next;
+    tableSlots_ = static_cast<std::uint8_t>(newSlots);
+    return true;
+  }
 
   void moveFrom(SmallChunkArray& other) noexcept {
-    for (std::size_t i = 0; i < kMaxBlocks; ++i) {
-      blocks_[i] = (i < other.blockCount_) ? other.blocks_[i] : nullptr;
-    }
+    table_ = other.table_;
+    tableSlots_ = other.tableSlots_;
     blockCount_ = other.blockCount_;
     size_ = other.size_;
-    for (std::size_t i = 0; i < kMaxBlocks; ++i) other.blocks_[i] = nullptr;
+    other.table_ = nullptr;
+    other.tableSlots_ = 0;
     other.blockCount_ = 0;
     other.size_ = 0;
   }
 
-  T* blockFor(const std::size_t index) const { return blocks_[index / kElementsPerBlock]; }
+  T* blockFor(const std::size_t index) const { return table_[index / kElementsPerBlock]; }
 
-  T* blocks_[kMaxBlocks] = {};
-  std::size_t blockCount_ = 0;
-  std::size_t size_ = 0;
+  T** table_ = nullptr;
+  std::uint32_t size_ = 0;
+  std::uint16_t blockCount_ = 0;
+  std::uint8_t tableSlots_ = 0;  // slots allocated in table_ (0, 8, 16, 32, 64)
 };
 
 template <typename T, std::size_t kBlockBytes>
 bool SmallChunkArray<T, kBlockBytes>::resize(const std::size_t count) {
   if (count == 0) return true;
-  const std::size_t neededBlocks = (count + kElementsPerBlock - 1) / kElementsPerBlock;
-  if (neededBlocks > kMaxBlocks) return false;
-  while (blockCount_ < neededBlocks) {
-    T* block = new (std::nothrow) T[kElementsPerBlock]();
-    if (block == nullptr) return false;
-    blocks_[blockCount_++] = block;
-  }
-  size_ = count;
+  if (!reserve(count)) return false;
+  size_ = static_cast<std::uint32_t>(count);
   return true;
 }

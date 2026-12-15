@@ -13,8 +13,11 @@ namespace {
 
 std::size_t g_maxRequest = 0;
 std::size_t g_budget = static_cast<std::size_t>(-1);
+std::size_t g_maxSingle = static_cast<std::size_t>(-1);  // simulated largest-free-block
 std::size_t g_used = 0;
 int failures = 0;
+// SmallChunkArray allocates its pointer table (8 slots) on first use; host pointer size.
+constexpr std::size_t kTableBytes = 8 * sizeof(void*);
 
 void require(const bool condition, const char* message) {
   if (condition) return;
@@ -32,6 +35,7 @@ struct Entry {
 
 void* operator new(const std::size_t size) {
   if (size > g_maxRequest) g_maxRequest = size;
+  if (size > g_maxSingle) return nullptr;
   if (g_used + size > g_budget) return nullptr;
   g_used += size;
   return std::malloc(size ? size : 1);
@@ -97,7 +101,7 @@ void checkSortMatchesVector() {
 void checkCleanFailure() {
   SmallChunkArray<Entry, 512> chunked;
   g_used = 0;
-  g_budget = 512;  // room for exactly one block
+  g_budget = SmallChunkArray<Entry, 512>::kElementsPerBlock * sizeof(Entry) + kTableBytes;  // one block + table
   require(chunked.resize(10), "one block must be obtainable");
   const bool grew = chunked.resize(400);
   g_budget = static_cast<std::size_t>(-1);
@@ -170,20 +174,35 @@ void checkCanAppendOneAndRefusal() {
 
 void checkWidthBlockBudget() {
   // The word-width array uses 512 B blocks: a largest-free-block of 512 B must be enough
-  // for the first block. A 1 KiB block size would need twice that and fail here.
+  // for the first block (and its pointer table). A 1 KiB block size would need twice that
+  // and fail here.
   g_used = 0;
-  g_budget = 512;
+  g_maxSingle = 512;
   SmallChunkArray<std::uint16_t, 512> widths512;
   const bool fits512 = widths512.resize(1);
-  g_used = 0;
-  g_budget = 512;
+  g_maxSingle = 512;
   SmallChunkArray<std::uint16_t, 1024> widths1024;
   const bool fits1024 = widths1024.resize(1);
+  g_maxSingle = static_cast<std::size_t>(-1);
   g_used = 0;
-  g_budget = static_cast<std::size_t>(-1);
   require(fits512, "a 512 B width block must fit a 512 B largest-free-block budget");
   require(!fits1024, "a 1 KiB block must not fit a 512 B budget");
   require(SmallChunkArray<std::uint16_t, 512>::kElementsPerBlock == 256, "a 512 B block holds 256 widths");
+}
+
+// The array object itself must stay small: ParsedText holds a dozen of them and an inline
+// 64-pointer block table made sizeof(ParsedText) alone a >512 B allocation.
+void checkObjectSizeAndSwap() {
+  require(sizeof(SmallChunkArray<std::uint16_t, 512>) <= 32, "SmallChunkArray object must stay tiny");
+  SmallChunkArray<std::uint16_t, 512> a;
+  SmallChunkArray<std::uint16_t, 512> b;
+  require(a.push_back(11) && a.push_back(22), "a must hold two values");
+  require(b.push_back(33), "b must hold one value");
+  const std::size_t usedBefore = g_used;
+  a.swap(b);
+  require(g_used == usedBefore, "swap must not allocate or free");
+  require(a.size() == 1 && a[0] == 33, "swap must move b's elements into a");
+  require(b.size() == 2 && b[0] == 11 && b[1] == 22, "swap must move a's elements into b");
 }
 
 // push_back / reserve / clear / capacity and eraseFront (the token-array operations) must
@@ -250,17 +269,16 @@ void checkTokenBlockBudgets() {
   require(SmallChunkArray<std::uint32_t, 512>::kElementsPerBlock == 128, "a 512 B block holds 128 offsets");
   require(SmallChunkArray<std::uint8_t, 512>::kElementsPerBlock == 512, "a 512 B block holds 512 flags");
 
-  // maxAlloc = 512 B: only one block fits at a time.
+  // maxAlloc = 512 B: no single allocation may exceed 512 B.
   g_used = 0;
-  g_budget = 512;
+  g_maxSingle = 512;
   SmallChunkArray<std::uint32_t, 512> offsets512;
   const bool fits512 = offsets512.push_back(7);
-  g_used = 0;
-  g_budget = 512;
+  g_maxSingle = 512;
   SmallChunkArray<std::uint32_t, 1024> offsets1024;
   const bool fits1024 = offsets1024.push_back(7);
+  g_maxSingle = static_cast<std::size_t>(-1);
   g_used = 0;
-  g_budget = static_cast<std::size_t>(-1);
   require(fits512, "a 512 B token block must succeed with maxAlloc 512");
   require(!fits1024, "a 1 KiB token block must fail with maxAlloc 512");
   require(offsets512[0] == 7, "the admitted offset must be stored");
@@ -312,6 +330,7 @@ int main() {
   checkWidthBlockBudget();
   checkPushBackEraseFrontModel();
   checkTokenBlockBudgets();
+  checkObjectSizeAndSwap();
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
     return 1;

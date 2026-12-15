@@ -1,9 +1,12 @@
 #pragma once
 #include <EpdFontFamily.h>
 #include <HalStorage.h>
+#include <SmallChunkArray.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../PageRenderCancellation.h"
@@ -37,6 +40,14 @@
 // word start to the regular suffix. Both arrays are omitted from the arena
 // entirely when no word on the line has a split (zero per-word RAM cost when
 // focus reading is disabled).
+// Block-chained layout columns: ParsedText builds a line in these arrays, and the
+// chunked constructor flattens them into the block's own arena (same as the vector one).
+using TextBlockWords = SmallChunkArray<std::string_view, 512>;
+using TextBlockXPos = SmallChunkArray<int16_t, 512>;
+using TextBlockStyles = SmallChunkArray<EpdFontFamily::Style, 512>;
+using TextBlockFocusBoundary = SmallChunkArray<uint8_t, 512>;
+using TextBlockFocusSuffixX = SmallChunkArray<uint16_t, 512>;
+
 class TextBlock final : public Block {
  public:
   // Bytes this block actually holds on the heap, for the heap inventory.
@@ -63,6 +74,10 @@ class TextBlock final : public Block {
   TextBlock() = default;  // deserialize() fills the fields directly
   static size_t arenaSize(uint16_t wordCount, bool hasFocus, uint16_t textBytes);
   void bindArenaPointers();
+  // Shared flatten path: both containers expose size(), empty() and entries with data()/size().
+  template <typename Words, typename XPos, typename Styles, typename Boundary, typename Suffix>
+  void flatten(const Words& words, const XPos& wordXpos, const Styles& wordStyles, const Boundary& focusBoundary,
+               const Suffix& focusSuffixX);
 
  public:
   // Flatten-on-construct: copies the layout-time vectors into the arena; the
@@ -71,6 +86,11 @@ class TextBlock final : public Block {
   explicit TextBlock(const std::vector<std::string>& words, const std::vector<int16_t>& wordXpos,
                      const std::vector<EpdFontFamily::Style>& wordStyles, const std::vector<uint8_t>& focusBoundary,
                      const std::vector<uint16_t>& focusSuffixX, const BlockStyle& blockStyle = BlockStyle());
+  // Chunked-column overload for ParsedText: words are views, so the line never needs a
+  // flat vector<string>; everything is still copied into this block's arena.
+  explicit TextBlock(const TextBlockWords& words, const TextBlockXPos& wordXpos, const TextBlockStyles& wordStyles,
+                     const TextBlockFocusBoundary& focusBoundary, const TextBlockFocusSuffixX& focusSuffixX,
+                     const BlockStyle& blockStyle = BlockStyle());
   ~TextBlock() override = default;
   TextBlock(const TextBlock&) = delete;
   TextBlock& operator=(const TextBlock&) = delete;

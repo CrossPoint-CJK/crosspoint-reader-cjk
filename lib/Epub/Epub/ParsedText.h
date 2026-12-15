@@ -55,16 +55,18 @@ class ParsedText {
   // of letting std::vector reserve abort the firmware under -fno-exceptions.
   bool tokenCapacityExhausted_ = false;
   uint32_t tokenCapacityDrops_ = 0;
-  // Flat vectors at the TextBlock boundary: its constructor takes std::vector, so the
-  // reserve() for these is admitted through heapAllowsGrowth() first.
-  std::vector<std::string> reorderedWordsScratch;
-  std::vector<EpdFontFamily::Style> reorderedStylesScratch;
+  // Line scratch columns, all block-chained; TextBlock's chunked constructor flattens
+  // them into the block's arena, so no line ever builds a flat vector.
+  TextBlockWords reorderedWordsScratch;
+  TextBlockStyles reorderedStylesScratch;
   SmallChunkArray<uint16_t, 512> reorderedWidthsScratch;
   SmallChunkArray<uint8_t, 512> reorderedContinuesScratch;
   SmallChunkArray<uint8_t, 512> reorderedNoSpaceBeforeScratch;
   SmallChunkArray<uint8_t, 512> reorderedFocusSuffixScratch;
-  // BidiUtils fills a flat vector; its reserve() is admitted through heapAllowsGrowth().
-  std::vector<uint16_t> visualOrderScratch;
+  SmallChunkArray<uint16_t, 512> visualOrderScratch;
+  // Owns text of soft-hyphen-stripped and focus-merged line words; views point into it.
+  // 480 B payload: std::string is 24 B here and new[] adds an 8 B cookie, still <= 512 B.
+  SmallChunkArray<std::string, 480> ownedLineTextScratch;
 
   std::string_view wordView(size_t index) const { return wordArena.view(wordOffsets[index], wordLengths[index]); }
   // Words dropped because the block-chained arena could not obtain another block.
@@ -120,3 +122,9 @@ class ParsedText {
                              bool includeLastLine = true, int8_t characterSpacing = 0,
                              uint8_t wordSpacingPercent = 100);
 };
+
+#if defined(__riscv) || defined(__XTENSA__)
+// The parser allocates ParsedText with new in the hot path; the object must stay a single
+// <=512 B heap block or a drained heap aborts in operator new before any token lands.
+static_assert(sizeof(ParsedText) <= 512, "ParsedText must fit one 512 B heap block");
+#endif

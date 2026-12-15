@@ -41,6 +41,19 @@ TextBlock::TextBlock(const std::vector<std::string>& words, const std::vector<in
                      const std::vector<EpdFontFamily::Style>& wordStyles, const std::vector<uint8_t>& focusBoundary,
                      const std::vector<uint16_t>& focusSuffixX, const BlockStyle& blockStyle)
     : blockStyle(blockStyle) {
+  flatten(words, wordXpos, wordStyles, focusBoundary, focusSuffixX);
+}
+
+TextBlock::TextBlock(const TextBlockWords& words, const TextBlockXPos& wordXpos, const TextBlockStyles& wordStyles,
+                     const TextBlockFocusBoundary& focusBoundary, const TextBlockFocusSuffixX& focusSuffixX,
+                     const BlockStyle& blockStyle)
+    : blockStyle(blockStyle) {
+  flatten(words, wordXpos, wordStyles, focusBoundary, focusSuffixX);
+}
+
+template <typename Words, typename XPos, typename Styles, typename Boundary, typename Suffix>
+void TextBlock::flatten(const Words& words, const XPos& wordXpos, const Styles& wordStyles,
+                        const Boundary& focusBoundary, const Suffix& focusSuffixX) {
   // Focus annotations are optional: empty vectors mean no word in this block has a split.
   // When present, they must be sized in lockstep with words[].
   const bool hasFocus = !focusBoundary.empty();

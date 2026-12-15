@@ -239,6 +239,8 @@ int GfxRenderer::getTextAdvanceX(int, const char*, EpdFontFamily::Style, int8_t,
 TextBlock::TextBlock(const std::vector<std::string>&, const std::vector<int16_t>&,
                      const std::vector<EpdFontFamily::Style>&, const std::vector<uint8_t>&,
                      const std::vector<uint16_t>&, const BlockStyle&) {}
+TextBlock::TextBlock(const TextBlockWords&, const TextBlockXPos&, const TextBlockStyles&, const TextBlockFocusBoundary&,
+                     const TextBlockFocusSuffixX&, const BlockStyle&) {}
 bool TextBlock::render(const GfxRenderer&, int, int, int, const PageRenderCancellation*) const { return false; }
 bool TextBlock::collectCodepoints(std::vector<uint32_t>&, size_t, const PageRenderCancellation*) const { return false; }
 bool TextBlock::collectCodepoints(uint32_t*, size_t, size_t&, const PageRenderCancellation*) const { return false; }
@@ -248,7 +250,9 @@ std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string&, 
 namespace BidiUtils {
 bool startsWithRtl(const char*, int) { return false; }
 bool applyBidiVisual(const char*, std::string&, int) { return false; }
-bool computeVisualWordOrder(const std::vector<std::string>&, bool, std::vector<uint16_t>&) { return false; }
+bool computeVisualWordOrder(const SmallChunkArray<std::string_view, 512>&, bool, SmallChunkArray<uint16_t, 512>&) {
+  return false;
+}
 }  // namespace BidiUtils
 
 int main() {
