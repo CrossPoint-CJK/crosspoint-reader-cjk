@@ -105,15 +105,22 @@ Section::Section(const std::shared_ptr<Epub>& epub, const int spineIndex, GfxRen
 // cache here: the commit writes several tables and can block button handling for seconds.
 Section::~Section() { discardBuild(); }
 
+void Section::failBuild(const section_build::FailSite site) {
+  buildFailSite_ = site;
+  LOG_ERR("SCT", "build fail site=%s spine=%d free=%u max=%u", section_build::name(site), spineIndex,
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+}
+
 uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
   if (!file) {
-    LOG_ERR("SCT", "File not open for writing page %d", builtPageCount_);
+    failBuild(section_build::FailSite::PageWrite);
     return 0;
   }
 
   const uint32_t position = file.position();
   if (!page->serialize(file)) {
-    LOG_ERR("SCT", "Failed to serialize page %d", builtPageCount_);
+    failBuild(section_build::FailSite::PageWrite);
     return 0;
   }
   LOG_DBG("SCT", "Page %d processed", builtPageCount_);
@@ -166,7 +173,15 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
 
 bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
   if (!Storage.openFileForRead("SCT", filePath, file)) {
-    return false;
+    // A crash between the commit backup rename and the swap leaves only the .old copy;
+    // restore it so a failed commit never costs the reader its previous pages.
+    const std::string backupPath = filePath + ".old";
+    if (Storage.exists(backupPath.c_str()) && Storage.rename(backupPath.c_str(), filePath.c_str())) {
+      LOG_INF("SCT", "Recovered section cache from backup");
+    }
+    if (!Storage.openFileForRead("SCT", filePath, file)) {
+      return false;
+    }
   }
 
   // Match parameters
@@ -260,6 +275,10 @@ bool Section::clearCache() const {
   if (Storage.exists(tmpBin.c_str())) {
     Storage.remove(tmpBin.c_str());
   }
+  const std::string oldBin = filePath + ".old";
+  if (Storage.exists(oldBin.c_str())) {
+    Storage.remove(oldBin.c_str());
+  }
   if (!Storage.exists(filePath.c_str())) {
     LOG_DBG("SCT", "Cache does not exist, no action needed");
     return true;
@@ -294,10 +313,11 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
 Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, const std::function<void()>& popupFn,
                                               const std::function<bool()>& cancelFn) {
   if (build_) {
-    LOG_ERR("SCT", "startBuild called while a build is already active");
+    failBuild(section_build::FailSite::StartActive);
     return StartBuildResult::Failed;
   }
   buildComplete_ = false;
+  buildFailSite_ = section_build::FailSite::None;
   builtPageCount_ = 0;
   // Pages from a loaded partial stay readable (from filePath) while this build writes
   // to the tmp .bin, so availability never drops below the partial's watermark.
@@ -385,7 +405,7 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
     }
 
     if (!streamed) {
-      LOG_ERR("SCT", "Failed to stream item contents to temp file after retries");
+      failBuild(section_build::FailSite::StreamContents);
       return StartBuildResult::Failed;
     }
 
@@ -402,6 +422,7 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
   }
 
   if (!Storage.openFileForWrite("SCT", binTmpPath(), file)) {
+    failBuild(section_build::FailSite::OpenTmpFile);
     if (!reusedHtml) Storage.remove(tmpHtmlPath.c_str());
     return StartBuildResult::Failed;
   }
@@ -410,7 +431,7 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
 
   auto ctx = makeUniqueNoThrow<BuildContext>();
   if (!ctx) {
-    LOG_ERR("SCT", "OOM: BuildContext");
+    failBuild(section_build::FailSite::BuildContextOom);
     file.close();
     Storage.remove(binTmpPath().c_str());
     if (!reusedHtml) Storage.remove(tmpHtmlPath.c_str());
@@ -463,7 +484,7 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
       spec.embeddedStyle, ctxPtr->contentBase, ctxPtr->imageBasePath, spec.imageRendering, std::move(tocAnchors),
       popupFn, ctxPtr->cssParser);
   if (!ctx->parser) {
-    LOG_ERR("SCT", "OOM: ChapterHtmlSlimParser");
+    failBuild(section_build::FailSite::ParserOom);
     if (ctx->cssParser) ctx->cssParser->clear();
     file.close();
     Storage.remove(binTmpPath().c_str());
@@ -476,7 +497,7 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
   build_ = std::move(ctx);
 
   if (!build_->parser->beginParse()) {
-    LOG_ERR("SCT", "Failed to begin parse");
+    failBuild(section_build::FailSite::BeginParse);
     abandonBuild();
     return StartBuildResult::Failed;
   }
@@ -487,7 +508,7 @@ Section::StartBuildResult Section::startBuild(const ReaderRenderSpec& spec, cons
 Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxParseSteps, const size_t maxParseBytes,
                                             const std::function<bool()>& cancelFn) {
   if (!build_ || !build_->parser) {
-    LOG_ERR("SCT", "buildSomeMore with no active build");
+    failBuild(section_build::FailSite::NoActiveBuild);
     return BuildResult::Failed;
   }
   // Pace on pages laid out by THIS build, not pageCount: during a rebuild over a partial,
@@ -510,7 +531,18 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
     const auto status = build_->parser->parseStep(maxParseBytes);
     ++parseSteps;
     if (status == ChapterHtmlSlimParser::ParseStatus::Error) {
-      LOG_ERR("SCT", "Parse error during incremental build");
+      // Distinguish a transient resource failure (retryable) from a malformed document.
+      switch (build_->parser->parseErrorReason()) {
+        case ChapterHtmlSlimParser::ParseErrorReason::BufferAlloc:
+          failBuild(section_build::FailSite::BufferOom);
+          break;
+        case ChapterHtmlSlimParser::ParseErrorReason::FileRead:
+          failBuild(section_build::FailSite::ReadError);
+          break;
+        default:
+          failBuild(section_build::FailSite::ParseError);
+          break;
+      }
       abandonBuild();
       return BuildResult::Failed;
     }
@@ -631,7 +663,7 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   const uint32_t lutOffset = file.position();
   for (const auto& entry : build_->lut) {
     if (entry.fileOffset == 0) {
-      LOG_ERR("SCT", "Failed to write LUT due to invalid page positions");
+      failBuild(section_build::FailSite::FinalizeCommit);
       return failCommit();
     }
     serialization::writePod(file, entry.fileOffset);
@@ -681,25 +713,44 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   // version last makes it the commit point: a crash before here leaves version 0.
   file.seek(0);
   serialization::writePod(file, version);
+  if (!file) {
+    failBuild(section_build::FailSite::FinalizeCommit);
+    return failCommit();
+  }
   // Explicit close() required: member variable persists beyond function scope
   file.close();
 
-  // Swap into place. A crash between remove and rename loses the old file but keeps a
-  // fully-committed tmp; the next build just removes it and rebuilds.
-  if (Storage.exists(filePath.c_str())) {
-    Storage.remove(filePath.c_str());
-  }
-  if (!Storage.rename(binTmpPath().c_str(), filePath.c_str())) {
-    LOG_ERR("SCT", "Failed to move built section into place");
+  // Keep the previous cache until the swap succeeds. The old remove-then-rename left
+  // nothing usable when the rename failed (an SD glitch), which then read as an invalid
+  // book; a backup rename lets the previous file be restored on failure.
+  const std::string backupPath = filePath + ".old";
+  Storage.remove(backupPath.c_str());
+  const bool hadPrevious = Storage.exists(filePath.c_str());
+  if (hadPrevious && !Storage.rename(filePath.c_str(), backupPath.c_str())) {
+    failBuild(section_build::FailSite::FinalizeCommit);
     Storage.remove(binTmpPath().c_str());
     return false;
   }
+  if (!Storage.rename(binTmpPath().c_str(), filePath.c_str())) {
+    if (hadPrevious) Storage.rename(backupPath.c_str(), filePath.c_str());
+    failBuild(section_build::FailSite::FinalizeCommit);
+    Storage.remove(binTmpPath().c_str());
+    return false;
+  }
+  if (hadPrevious) Storage.remove(backupPath.c_str());
   return true;
 }
 
 bool Section::finalizeBuild() {
   // Flush the trailing page (emits the last page via the completePageFn into the LUT).
   build_->parser->finishParse();
+
+  // A section that laid out nothing is either a genuinely empty spine or a build that was
+  // degraded to zero (e.g. every layout block refused). Mark it so the on-device log can
+  // tell it apart from the failure sites above; the commit itself still succeeds.
+  if (builtPageCount_ == 0) {
+    failBuild(section_build::FailSite::ZeroPages);
+  }
 
   if (!build_->reusedHtml) {
     // Parse succeeded: promote the freshly unzipped HTML to the persistent cache so future
@@ -714,11 +765,10 @@ bool Section::finalizeBuild() {
   if (build_->cssParser) build_->cssParser->clear();
   build_.reset();
   if (!committed) {
-    // commitBuildFile removed filePath before the failed swap, so nothing valid remains.
-    partial_ = false;
-    partialPageCount_ = 0;
-    pageCount = 0;
+    // The swap restores the previous cache before failing, so keep serving it instead of
+    // resetting the section to nothing (which the reader would show as an invalid book).
     builtPageCount_ = 0;
+    pageCount = partial_ ? partialPageCount_ : 0;
     return false;
   }
   buildComplete_ = true;

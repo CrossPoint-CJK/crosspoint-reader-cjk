@@ -25,7 +25,9 @@ constexpr size_t MIN_SIZE_FOR_POPUP = 10 * 1024;  // 10KB
 constexpr size_t PARSE_BUFFER_SIZE = 1024;
 // Expat keeps parser state alongside the input buffer, so on a drained heap a 1 KiB
 // request can fail even when ~2 KiB is free. Smaller steps let the section keep parsing.
-constexpr size_t PARSE_BUFFER_FALLBACKS[] = {512, 256};
+// 128/64 keep parsing on an almost fully drained heap: expat needs the buffer alongside
+// its own state, and a smaller step only costs more parse calls, never correctness.
+constexpr size_t PARSE_BUFFER_FALLBACKS[] = {512, 256, 128, 64};
 
 // This number comes from PR #73
 // If we have > 750 words buffered up, perform the layout and consume out all but the last line
@@ -1430,20 +1432,31 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep(const size_t
     }
   }
   if (!buf) {
-    LOG_ERR("EHP", "Couldn't allocate memory for buffer");
+    parseErrorReason_ = ParseErrorReason::BufferAlloc;
+    LOG_ERR("EHP", "Couldn't allocate memory for buffer size=%u free=%u max=%u", static_cast<unsigned>(bufferSize),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return ParseStatus::Error;
   }
 
-  const size_t len = parseFile_.read(buf, bufferSize);
+  // SD reads can come back short under load; retry a few times before failing the section.
+  size_t len = parseFile_.read(buf, bufferSize);
+  for (int attempt = 0; len == 0 && parseFile_.available() > 0 && attempt < 3; ++attempt) {
+    delay(5);
+    len = parseFile_.read(buf, bufferSize);
+  }
 
   if (len == 0 && parseFile_.available() > 0) {
-    LOG_ERR("EHP", "File read error");
+    parseErrorReason_ = ParseErrorReason::FileRead;
+    LOG_ERR("EHP", "File read error free=%u max=%u", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return ParseStatus::Error;
   }
 
   const int done = parseFile_.available() == 0;
 
   if (XML_ParseBuffer(xmlParser_, static_cast<int>(len), done) == XML_STATUS_ERROR) {
+    parseErrorReason_ = ParseErrorReason::Xml;
     LOG_ERR("EHP", "Parse error at line %lu:\n%s", XML_GetCurrentLineNumber(xmlParser_),
             XML_ErrorString(XML_GetErrorCode(xmlParser_)));
     return ParseStatus::Error;

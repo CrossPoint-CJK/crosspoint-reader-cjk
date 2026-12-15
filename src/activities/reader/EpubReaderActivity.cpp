@@ -379,6 +379,10 @@ void EpubReaderActivity::resetSection() {
   section.reset();
 }
 
+// How many times a transient section build failure is retried before the reader gives up
+// and shows the indexing error. A drained heap or an SD glitch usually clears on a retry.
+static constexpr int kMaxSectionBuildRetries = 2;
+
 void EpubReaderActivity::runDeferredReaderWork() {
   const unsigned long now = millis();
   const bool waiting = waitingForCurrentPage.load(std::memory_order_acquire);
@@ -492,6 +496,7 @@ void EpubReaderActivity::runDeferredReaderWork() {
           [&] {
             // Consume the pages this slice unlocked: serve a reached anchor/resume page and release
             // the foreground wait once the target is available or the build finished.
+            if (section->isBuildComplete()) sectionBuildRetryCount_ = 0;
             const bool anchorResolved = resolvePendingAnchor();
             const bool resumeResolved = resolvePendingResumePage();
             const bool pageAvailable = section->currentPage >= 0 && section->currentPage < section->pageCount;
@@ -511,7 +516,22 @@ void EpubReaderActivity::runDeferredReaderWork() {
         return;
       }
       if (buildResult == Section::BuildResult::Failed) {
-        LOG_ERR("ERS", "Background section build failed");
+        const auto site = section->lastBuildFailSite();
+        LOG_ERR("ERS", "Background section build failed site=%s", section_build::name(site));
+        if (section_build::isRetryable(site) && sectionBuildRetryCount_ < kMaxSectionBuildRetries &&
+            buildViewportWidth > 0) {
+          ++sectionBuildRetryCount_;
+          section->discardBuild();
+          const ReaderRenderSpec retrySpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+          GfxRenderer::FrameBufferLoan loan(renderer);
+          if (section->startBuild(retrySpec, {}, [&lock] { return lock.isStale(); }) ==
+              Section::StartBuildResult::Started) {
+            LOG_ERR("ERS", "Restarted section build after retryable failure (attempt %u)",
+                    static_cast<unsigned>(sectionBuildRetryCount_));
+            requestUpdate();
+            return;
+          }
+        }
         resetSection();
         requestUpdate();
       }
@@ -1353,6 +1373,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
+    sectionBuildRetryCount_ = 0;
     waitingForCurrentPage.store(false, std::memory_order_release);
     // Fresh section, fresh chance: a failed lazy extension start in a previous
     // section must not suppress watermark-triggered rebuilds for this one.
@@ -1425,7 +1446,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
           return;
         }
         if (!built) {
-          LOG_ERR("ERS", "Failed to persist page data to SD");
+          const auto site = section->lastBuildFailSite();
+          LOG_ERR("ERS", "Failed to persist page data to SD site=%s", section_build::name(site));
           resetSection();
           showBuildError();
           return;
@@ -1457,8 +1479,12 @@ void EpubReaderActivity::render(RenderLock&& lock) {
             renderer.waitRefreshComplete();
             pagesUntilFullRefresh = 1;
           }
-          bool started;
-          {
+          bool started = false;
+          for (int attempt = 0; attempt < kMaxSectionBuildRetries + 1 && !started; ++attempt) {
+            if (attempt > 0) {
+              LOG_ERR("ERS", "Retrying section build after site=%s", section_build::name(section->lastBuildFailSite()));
+              delay(50);
+            }
             // Lend the framebuffer's 48 KB to startBuild only (the spine HTML
             // inflation peak). Incremental layout never borrows it, so an
             // already-displayed page remains available while parsing continues.
@@ -1469,12 +1495,13 @@ void EpubReaderActivity::render(RenderLock&& lock) {
               return;
             }
             started = startResult == Section::StartBuildResult::Started;
+            if (!started && !section_build::isRetryable(section->lastBuildFailSite())) break;
           }
           if (lock.isStale()) {
             return;
           }
           if (!started) {
-            LOG_ERR("ERS", "Failed to start section build");
+            LOG_ERR("ERS", "Failed to start section build site=%s", section_build::name(section->lastBuildFailSite()));
             resetSection();
             showBuildError();
             return;
@@ -1514,17 +1541,27 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   // produced by runDeferredReaderWork() in short slices, leaving RenderLock free
   // between them for page turns, reader-menu pushes, TOC, Back, and Home.
   if (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount) && !section->isBuilding()) {
-    const auto startResult = section->startBuild(renderSpec, {}, [&lock] { return lock.isStale(); });
-    if (startResult == Section::StartBuildResult::Cancelled) {
-      resetSection();
-      return;
+    bool started = false;
+    for (int attempt = 0; attempt < kMaxSectionBuildRetries + 1 && !started; ++attempt) {
+      const auto startResult = section->startBuild(renderSpec, {}, [&lock] { return lock.isStale(); });
+      if (startResult == Section::StartBuildResult::Cancelled) {
+        resetSection();
+        return;
+      }
+      started = startResult == Section::StartBuildResult::Started;
+      if (!started && !section_build::isRetryable(section->lastBuildFailSite())) break;
+      if (!started) {
+        LOG_ERR("ERS", "Retrying partial extension build after site=%s",
+                section_build::name(section->lastBuildFailSite()));
+        delay(50);
+      }
     }
-    const bool started = startResult == Section::StartBuildResult::Started;
     if (lock.isStale()) {
       return;
     }
     if (!started) {
-      LOG_ERR("ERS", "Failed to start partial extension build");
+      LOG_ERR("ERS", "Failed to start partial extension build site=%s",
+              section_build::name(section->lastBuildFailSite()));
       resetSection();
       showBuildError();
       return;
@@ -1551,7 +1588,22 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       return;
     }
     if (buildResult == Section::BuildResult::Failed) {
-      LOG_ERR("ERS", "Failed during incremental section build");
+      const auto site = section->lastBuildFailSite();
+      LOG_ERR("ERS", "Failed during incremental section build site=%s", section_build::name(site));
+      if (section_build::isRetryable(site) && sectionBuildRetryCount_ < kMaxSectionBuildRetries) {
+        // Keep the section and restart the build instead of declaring the book invalid;
+        // the next render/look tick continues the fresh build.
+        ++sectionBuildRetryCount_;
+        section->discardBuild();
+        GfxRenderer::FrameBufferLoan loan(renderer);
+        if (section->startBuild(renderSpec, {}, [&lock] { return lock.isStale(); }) ==
+            Section::StartBuildResult::Started) {
+          LOG_ERR("ERS", "Restarted section build after retryable failure (attempt %u)",
+                  static_cast<unsigned>(sectionBuildRetryCount_));
+          requestUpdate();
+          return;
+        }
+      }
       resetSection();
       showBuildError();
       return;
@@ -1604,7 +1656,18 @@ void EpubReaderActivity::render(RenderLock&& lock) {
             return;  // Superseded by newer input; a newer render takes over.
           }
           if (pumpResult == Section::BuildResult::Failed) {
-            LOG_ERR("ERS", "Failed during foreground turn build");
+            const auto site = section->lastBuildFailSite();
+            LOG_ERR("ERS", "Failed during foreground turn build site=%s", section_build::name(site));
+            if (section_build::isRetryable(site) && sectionBuildRetryCount_ < kMaxSectionBuildRetries) {
+              ++sectionBuildRetryCount_;
+              section->discardBuild();
+              GfxRenderer::FrameBufferLoan loan(renderer);
+              if (section->startBuild(renderSpec, {}, [&lock] { return lock.isStale(); }) ==
+                  Section::StartBuildResult::Started) {
+                requestUpdate();
+                return;
+              }
+            }
             resetSection();
             showBuildError();
             return;
