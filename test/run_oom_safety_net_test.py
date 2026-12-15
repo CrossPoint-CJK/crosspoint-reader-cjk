@@ -135,6 +135,22 @@ int main() {
   assert(glyphReclaims == 1);                     // one pass, not a loop
   assert(!OomSafeNet::hasReservation());
 
+  // 6. Rearm: after the reservation is spent it can be taken again at a page boundary,
+  //    and rearming is refused inside a critical section.
+  budget = 8192;
+  hostFreeHeap() = budget;
+  assert(OomSafeNet::reserve(2048));
+  assert(OomSafeNet::tryRelieve());
+  assert(!OomSafeNet::hasReservation());
+  assert(OomSafeNet::rearmReservation());
+  assert(OomSafeNet::hasReservation());
+  assert(OomSafeNet::tryRelieve());
+  {
+    OomSafeNet::CriticalSection critical;
+    assert(!OomSafeNet::rearmReservation());   // never allocate a reserve in a critical section
+  }
+  assert(OomSafeNet::rearmReservation());
+
   // 5. Healthy heap keeps working without touching any cache.
   budget = 4096;
   hostFreeHeap() = budget;
