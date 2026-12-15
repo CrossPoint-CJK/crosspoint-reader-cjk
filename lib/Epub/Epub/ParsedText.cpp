@@ -202,14 +202,6 @@ int computeJustifyExtra(const int spareSpace, const size_t gapCount) {
   return spareSpace / static_cast<int>(gapCount);
 }
 
-// Removes every soft hyphen in-place so rendered glyphs match measured widths.
-void stripSoftHyphensInPlace(std::string& word) {
-  size_t pos = 0;
-  while ((pos = word.find(SOFT_HYPHEN_UTF8, pos)) != std::string::npos) {
-    word.erase(pos, SOFT_HYPHEN_BYTES);
-  }
-}
-
 // Returns the advance width for a word while ignoring soft hyphen glyphs and optionally appending a visible hyphen.
 // Uses advance width (sum of glyph advances + kerning) rather than bounding box width so that italic glyph overhangs
 // don't inflate inter-word spacing.
@@ -224,14 +216,22 @@ uint16_t measureWordWidth(const GfxRenderer& renderer, const int fontId, const s
     return renderer.getTextAdvanceX(fontId, word.data(), style, characterSpacing);
   }
 
-  std::string sanitized(word);
-  if (hasSoftHyphen) {
-    stripSoftHyphensInPlace(sanitized);
+  // Stack sanitize: this runs per candidate breakpoint in the layout loops, and a
+  // std::string here was one heap allocation per call (request=128 on a drained heap).
+  char sanitized[MAX_WORD_SIZE + 2];
+  size_t length = 0;
+  for (size_t i = 0; i < word.size();) {
+    if (word[i] == SOFT_HYPHEN_UTF8[0] && i + 1 < word.size() && word[i + 1] == SOFT_HYPHEN_UTF8[1]) {
+      i += SOFT_HYPHEN_BYTES;
+      continue;
+    }
+    sanitized[length++] = word[i++];
   }
   if (appendHyphen) {
-    sanitized.push_back('-');
+    sanitized[length++] = '-';
   }
-  return renderer.getTextAdvanceX(fontId, sanitized.c_str(), style, characterSpacing);
+  sanitized[length] = '\0';
+  return renderer.getTextAdvanceX(fontId, sanitized, style, characterSpacing);
 }
 
 // Gap at a break opportunity with no inserted space (e.g. between CJK characters): only character spacing,
@@ -631,8 +631,8 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     // Check the first few words for RTL letter codepoints (no heap allocation).
     const size_t wordsToScan = std::min(size(), RTL_PARAGRAPH_PROBE_WORDS);
     for (size_t i = 0; i < wordsToScan; ++i) {
-      const std::string word(wordView(i));
-      if (BidiUtils::startsWithRtl(word.c_str(), BidiUtils::RTL_PARAGRAPH_PROBE_DEPTH)) {
+      const std::string_view word = wordView(i);
+      if (BidiUtils::startsWithRtl(word.data(), BidiUtils::RTL_PARAGRAPH_PROBE_DEPTH)) {
         blockStyle.isRtl = true;
         break;
       }
@@ -933,7 +933,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     return false;
   }
 
-  const std::string word(wordView(wordIndex));
+  const std::string_view word = wordView(wordIndex);
   const auto style = wordStyles[wordIndex];
 
   // Collect candidate breakpoints (byte offsets and hyphen requirements).
@@ -1014,15 +1014,23 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     return false;
   }
 
-  // Split the word at the selected breakpoint and append a hyphen if required.
-  std::string prefix = word.substr(0, chosenOffset);
-  std::string remainder = word.substr(chosenOffset);
-  if (chosenNeedsHyphen) {
-    prefix.push_back('-');
+  // Split the word at the selected breakpoint and append a hyphen if required. The prefix
+  // goes through a stack buffer so the split does not allocate a std::string per attempt.
+  char prefixBuf[MAX_WORD_SIZE + 2];
+  size_t prefixLength = chosenOffset;
+  if (prefixLength + (chosenNeedsHyphen ? 1u : 0u) + 1 > sizeof(prefixBuf)) {
+    ++tokenCapacityDrops_;
+    LOG_ERR("PTX", "Word too long to hyphenate: %u bytes", static_cast<unsigned>(word.size()));
+    return false;
   }
-  replaceWord(wordIndex, prefix);
+  memcpy(prefixBuf, word.data(), prefixLength);
+  if (chosenNeedsHyphen) {
+    prefixBuf[prefixLength++] = '-';
+  }
+  replaceWord(wordIndex, std::string_view(prefixBuf, prefixLength));
 
   // Insert the remainder word (with matching style and continuation flag) directly after the prefix.
+  const std::string_view remainder = word.substr(chosenOffset);
   uint32_t remainderOffset = 0;
   if (!wordArena.append(remainder, remainderOffset)) {
     ++wordArenaDrops_;
@@ -1098,21 +1106,39 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return;
   }
-  ownedLineTextScratch.clear();
+  // Line-local byte pool for text that does not live in the arena (soft-hyphen-stripped
+  // and focus-merged words). It must outlive processLine, so it lives in this scope, and
+  // one 512 B block holds several short words without any word straddling two blocks.
+  constexpr size_t kLinePoolBlockBytes = SmallChunkArray<char, 512>::kElementsPerBlock;
+  SmallChunkArray<char, 512> lineTextPool;
+  const auto reserveLineText = [&](const size_t bytes, char*& dest) -> bool {
+    if (bytes > kLinePoolBlockBytes) return false;
+    size_t start = lineTextPool.size();
+    const size_t withinBlock = start % kLinePoolBlockBytes;
+    if (withinBlock + bytes > kLinePoolBlockBytes) start += kLinePoolBlockBytes - withinBlock;
+    if (!lineTextPool.resize(start + bytes)) return false;
+    dest = &lineTextPool[start];
+    return true;
+  };
   for (size_t i = 0; i < lineWordCount; ++i) {
     std::string_view word = wordView(lastBreakAt + i);
     if (containsSoftHyphen(word)) {
-      std::string cleaned(word);
-      stripSoftHyphensInPlace(cleaned);
-      const size_t slot = ownedLineTextScratch.size();
-      if (!ownedLineTextScratch.resize(slot + 1)) {
+      char* dest = nullptr;
+      if (!reserveLineText(word.size(), dest)) {
         ++tokenCapacityDrops_;
         LOG_ERR("PTX", "Line text scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
         return;
       }
-      ownedLineTextScratch[slot] = std::move(cleaned);
-      word = std::string_view(ownedLineTextScratch[slot].data(), ownedLineTextScratch[slot].size());
+      size_t length = 0;
+      for (size_t j = 0; j < word.size();) {
+        if (word[j] == SOFT_HYPHEN_UTF8[0] && j + 1 < word.size() && word[j + 1] == SOFT_HYPHEN_UTF8[1]) {
+          j += SOFT_HYPHEN_BYTES;
+          continue;
+        }
+        dest[length++] = word[j++];
+      }
+      word = std::string_view(dest, length);
     }
     lineWords.push_back(word);
     lineWordStyles.push_back(wordStyles[lastBreakAt + i]);
@@ -1491,17 +1517,16 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
       const size_t last = outWords.size() - 1;
       const std::string_view prefix = outWords[last];
       const std::string_view suffix = lineWords[i];
-      std::string merged(prefix);
-      merged.append(suffix.data(), suffix.size());
-      const size_t slot = ownedLineTextScratch.size();
-      if (!ownedLineTextScratch.resize(slot + 1)) {
+      char* dest = nullptr;
+      if (!reserveLineText(prefix.size() + suffix.size(), dest)) {
         ++tokenCapacityDrops_;
         LOG_ERR("PTX", "Line text scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
         return;
       }
-      ownedLineTextScratch[slot] = std::move(merged);
-      outWords[last] = std::string_view(ownedLineTextScratch[slot].data(), ownedLineTextScratch[slot].size());
+      memcpy(dest, prefix.data(), prefix.size());
+      memcpy(dest + prefix.size(), suffix.data(), suffix.size());
+      outWords[last] = std::string_view(dest, prefix.size() + suffix.size());
     } else {
       // Normal word: check for a following focus suffix to record the byte boundary.
       uint8_t boundary = 0;

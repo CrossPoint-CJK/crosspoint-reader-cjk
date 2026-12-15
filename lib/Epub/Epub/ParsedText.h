@@ -64,9 +64,6 @@ class ParsedText {
   SmallChunkArray<uint8_t, 512> reorderedNoSpaceBeforeScratch;
   SmallChunkArray<uint8_t, 512> reorderedFocusSuffixScratch;
   SmallChunkArray<uint16_t, 512> visualOrderScratch;
-  // Owns text of soft-hyphen-stripped and focus-merged line words; views point into it.
-  // 480 B payload: std::string is 24 B here and new[] adds an 8 B cookie, still <= 512 B.
-  SmallChunkArray<std::string, 480> ownedLineTextScratch;
 
   std::string_view wordView(size_t index) const { return wordArena.view(wordOffsets[index], wordLengths[index]); }
   // Words dropped because the block-chained arena could not obtain another block.

@@ -27,6 +27,9 @@ static bool g_counting = false;
 // object; counting both shapes makes the reversal explicit.
 static size_t g_textBlockDirect = 0;
 static size_t g_textBlockInplace = 0;
+// Word-sized string buffers: a std::string strip/merge allocates rawWordLength + 1.
+static size_t g_stringProbeBytes = 0;
+static size_t g_stringAllocations = 0;
 
 static void recordLayoutAllocation(const size_t size) {
   if (!g_counting) return;
@@ -35,6 +38,9 @@ static void recordLayoutAllocation(const size_t size) {
     ++g_textBlockDirect;
   } else if (size > sizeof(TextBlock) && size <= sizeof(TextBlock) + 64) {
     ++g_textBlockInplace;
+  }
+  if (g_stringProbeBytes != 0 && size >= g_stringProbeBytes + 1 && size <= g_stringProbeBytes + 8) {
+    ++g_stringAllocations;
   }
 }
 
@@ -108,7 +114,7 @@ bool TextBlock::collectCodepoints(std::vector<uint32_t>&, size_t, const PageRend
 bool TextBlock::collectCodepoints(uint32_t*, size_t, size_t&, const PageRenderCancellation*) const { return false; }
 bool TextBlock::serialize(HalFile&) const { return false; }
 std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile&) { return nullptr; }
-std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string&, bool, bool) { return {}; }
+std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(std::string_view, bool, bool) { return {}; }
 namespace BidiUtils {
 bool startsWithRtl(const char*, int) { return false; }
 bool applyBidiVisual(const char*, std::string&, int) { return false; }
@@ -183,6 +189,33 @@ int main() {
     require(shLines > 10, "soft-hyphen paragraph must lay out its lines");
     require(shText.tokenCapacityDrops() == 0, "soft-hyphen layout must not drop tokens on a healthy heap");
     require(g_maxRequest <= 512, "soft-hyphen layout allocation may exceed one 512 B block");
+  }
+
+  // Soft-hyphen stripping and focus merging must not allocate a word-sized std::string:
+  // 40 chars with 8 soft hyphens is a 56-byte raw word, so a string buffer would be 57 B.
+  {
+    std::string shWord;
+    for (size_t i = 0; i < 40; ++i) {
+      shWord.push_back('a');
+      if (i % 5 == 4 && i != 39) shWord += "\xC2\xAD";
+    }
+    ParsedText shText(/*extraParagraphSpacing=*/false);
+    for (size_t i = 0; i < 40; ++i) shText.addWord(shWord, EpdFontFamily::REGULAR);
+    size_t shLines = 0;
+    g_maxRequest = 0;
+    g_stringProbeBytes = shWord.size();
+    g_stringAllocations = 0;
+    g_counting = true;
+    shText.layoutAndExtractLines(
+        renderer, /*fontId=*/1, /*viewportWidth=*/80, [&shLines](std::unique_ptr<TextBlock>) { ++shLines; },
+        /*includeLastLine=*/true);
+    g_counting = false;
+    g_stringProbeBytes = 0;
+    std::printf("long soft-hyphen layout lines=%zu maxRequest=%zu stringAllocs=%zu drops=%u\n", shLines, g_maxRequest,
+                g_stringAllocations, shText.tokenCapacityDrops());
+    require(shLines > 5, "long soft-hyphen paragraph must lay out its lines");
+    require(shText.tokenCapacityDrops() == 0, "long soft-hyphen layout must not drop tokens");
+    require(g_stringAllocations == 0, "layout must not allocate a word-sized string buffer");
   }
 
   // Negative control: the counter must see a shared_ptr control block, otherwise the

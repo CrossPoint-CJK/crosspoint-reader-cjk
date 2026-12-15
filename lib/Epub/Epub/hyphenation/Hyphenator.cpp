@@ -183,7 +183,7 @@ void appendFallbackBreakInfos(const std::vector<CodepointInfo>& cps, const size_
 
 }  // namespace
 
-std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string& word, const bool includeFallback,
+std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(const std::string_view word, const bool includeFallback,
                                                             const bool mergeFallback) {
   if (word.empty()) {
     return {};

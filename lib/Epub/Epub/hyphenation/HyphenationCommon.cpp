@@ -179,13 +179,14 @@ void trimSurroundingPunctuationAndFootnote(std::vector<CodepointInfo>& cps) {
   }
 }
 
-std::vector<CodepointInfo> collectCodepoints(const std::string& word) {
+std::vector<CodepointInfo> collectCodepoints(const std::string_view word) {
   std::vector<CodepointInfo> cps;
   cps.reserve(word.size());
 
-  const unsigned char* base = reinterpret_cast<const unsigned char*>(word.c_str());
-  const unsigned char* ptr = base;
-  while (*ptr != 0) {
+  const unsigned char* ptr = reinterpret_cast<const unsigned char*>(word.data());
+  const unsigned char* const base = ptr;
+  const unsigned char* const end = ptr + word.size();
+  while (ptr < end) {
     const unsigned char* current = ptr;
     const uint32_t cp = utf8NextCodepoint(&ptr);
     // If this is a combining diacritic (e.g., U+0301 = acute) and there's
