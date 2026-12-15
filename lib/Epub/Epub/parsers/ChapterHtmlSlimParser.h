@@ -15,6 +15,7 @@
 #include "Epub/blocks/TextBlock.h"
 #include "Epub/css/CssParser.h"
 #include "Epub/css/CssStyle.h"
+#include "SmallChunkArray.h"
 
 class Page;
 class GfxRenderer;
@@ -99,7 +100,9 @@ class ChapterHtmlSlimParser {
   int footnoteLinkDepth = -1;
   FootnoteEntry currentFootnote = {};
   int currentFootnoteLinkTextLen = 0;
-  std::vector<std::pair<int, FootnoteEntry>> pendingFootnotes;  // <wordIndex, entry>
+  // Footnote entries are 128 B PODs; a vector would grow by ~1 KiB per expansion,
+  // which is exactly the request that aborted the page on a drained heap.
+  SmallChunkArray<std::pair<int, FootnoteEntry>, 512> pendingFootnotes;  // <wordIndex, entry>
   int wordsExtractedInBlock = 0;
 
   // Resumable parse state. The one-shot parseAndBuildPages() drives these

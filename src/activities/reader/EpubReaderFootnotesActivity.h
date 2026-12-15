@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Epub/FootnoteEntry.h>
+#include <SmallChunkArray.h>
 
 #include <cstring>
 #include <functional>
@@ -12,7 +13,7 @@
 class EpubReaderFootnotesActivity final : public Activity {
  public:
   explicit EpubReaderFootnotesActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                       const std::vector<FootnoteEntry>& footnotes)
+                                       const SmallChunkArray<FootnoteEntry, 512>& footnotes)
       : Activity("EpubReaderFootnotes", renderer, mappedInput), footnotes(footnotes) {}
 
   void onEnter() override;
@@ -22,7 +23,7 @@ class EpubReaderFootnotesActivity final : public Activity {
   bool isReaderActivity() const override { return true; }
 
  private:
-  const std::vector<FootnoteEntry>& footnotes;
+  const SmallChunkArray<FootnoteEntry, 512>& footnotes;
   int selectedIndex = 0;
   int scrollOffset = 0;
   bool readerInputActive = false;
