@@ -42,8 +42,9 @@ constexpr int RTL_PER_WORD_PROBE_DEPTH = 64;
 constexpr size_t MIN_JUSTIFY_GAPS = 1;
 
 // Byte-level pre-check: Hebrew UTF-8 lead bytes 0xD6-0xD7, Arabic/Syriac 0xD8-0xDB.
-bool mayContainRtlBytes(const char* str) {
-  for (const auto* p = reinterpret_cast<const unsigned char*>(str); *p; ++p) {
+bool mayContainRtlBytes(const std::string_view str) {
+  for (const auto* p = reinterpret_cast<const unsigned char*>(str.data());
+       p != reinterpret_cast<const unsigned char*>(str.data()) + str.size(); ++p) {
     if (*p >= 0xD6 && *p <= 0xDB) return true;
   }
   return false;
@@ -139,9 +140,10 @@ bool isNoBreakAfterCjkPunctuation(const uint32_t cp) {
   }
 }
 
-bool containsCjkBreakableCodepoint(const std::string& text) {
-  const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
-  while (*ptr) {
+bool containsCjkBreakableCodepoint(const std::string_view text) {
+  const auto* ptr = reinterpret_cast<const unsigned char*>(text.data());
+  const auto* const end = ptr + text.size();
+  while (ptr < end) {
     const uint32_t cp = utf8NextCodepoint(&ptr);
     if (utf8IsCjkBreakable(cp)) {
       return true;
@@ -165,8 +167,8 @@ constexpr size_t MAX_WORD_SIZE = 768;
 constexpr size_t MAX_CJK_BREAK_OFFSETS = 256;
 static_assert(MAX_CJK_BREAK_OFFSETS * 3 <= MAX_WORD_SIZE, "break buffer must cover the longest word");
 
-size_t cjkCharacterBreakByteOffsets(const std::string& text, uint16_t* offsets, const size_t capacity) {
-  const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
+size_t cjkCharacterBreakByteOffsets(const std::string_view text, uint16_t* offsets, const size_t capacity) {
+  const auto* ptr = reinterpret_cast<const unsigned char*>(text.data());
   const auto* const start = ptr;
   bool hasCjkBreakable = false;
   bool havePrevious = false;
@@ -426,23 +428,28 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
                          const bool attachToPrevious) {
   if (inputWord.empty()) return;
 
-  // The per-word copy and NFC composition allocate; on a drained heap that reserve is
-  // one bad_alloc away from abort, so drop this word instead of growing.
-  if (!heapAllowsGrowth(inputWord.size() * 2 + 32)) return;
-  std::string word = utf8ComposeNfc(std::string(inputWord));
-
   // The device fonts carry no combining-mark positioning, so EPUB text stored in NFD
-  // (a base letter followed by separate combining accents -- common for Vietnamese,
-  // and used for many EPUB <h1> chapter headings) renders with the marks detached or
-  // misplaced. Compose to NFC here, the single funnel every word passes through, so a
-  // precomposed glyph is used instead. This runs once per word at layout time (the
-  // result is cached in the section file) and is a cheap no-op for mark-free text.
+  // (a base letter followed by separate combining accents -- common for Vietnamese, and
+  // used for many EPUB <h1> chapter headings) renders with the marks detached or
+  // misplaced. Only text that actually carries a combining mark needs composing, so scan
+  // first: an ordinary word stays a view with no heap at all, and a marked word is
+  // composed into a stack buffer. The previous per-word string copy plus compose result was
+  // two allocations whose guard under-estimated the request (device: request=64
+  // maxAlloc=60 -> abort).
+  char composedBuf[MAX_WORD_SIZE + 1];
+  std::string_view word = inputWord;
+  if (utf8HasCombiningMark(inputWord)) {
+    if (inputWord.size() > MAX_WORD_SIZE) return;  // refuse rather than overflow the buffer
+    const size_t composedLength = utf8ComposeNfcTo(inputWord, composedBuf, sizeof(composedBuf));
+    if (composedLength == 0) return;
+    word = std::string_view(composedBuf, composedLength);
+  }
   EpdFontFamily::Style baseStyle = fontStyle;
   if (underline) {
     baseStyle = static_cast<EpdFontFamily::Style>(baseStyle | EpdFontFamily::UNDERLINE);
   }
-  const bool wordStartsRtl = !hasRtlWord && mayContainRtlBytes(word.c_str()) &&
-                             BidiUtils::startsWithRtl(word.c_str(), RTL_PER_WORD_PROBE_DEPTH);
+  const bool wordStartsRtl =
+      !hasRtlWord && mayContainRtlBytes(word) && BidiUtils::startsWithRtl(word.data(), RTL_PER_WORD_PROBE_DEPTH);
 
   const auto pushToken = [&](const std::string_view token, const bool continues, const bool noSpaceBefore,
                              const bool isFocusSuffix) {
@@ -490,7 +497,7 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
   }
 
   if (containsCjkBreakableCodepoint(word)) {
-    pushToken(std::move(word), effectiveAttachToPrevious, effectiveNoSpaceBefore, false);
+    pushToken(word, effectiveAttachToPrevious, effectiveNoSpaceBefore, false);
     if (wordStartsRtl) {
       hasRtlWord = true;
     }
@@ -499,7 +506,7 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
 
   // Already-bold text should stay fully bold; focus splitting would make its suffix regular later.
   if (!this->focusReadingEnabled || (baseStyle & EpdFontFamily::BOLD) != 0) {
-    pushToken(std::move(word), effectiveAttachToPrevious, effectiveNoSpaceBefore, false);
+    pushToken(word, effectiveAttachToPrevious, effectiveNoSpaceBefore, false);
     if (wordStartsRtl) {
       hasRtlWord = true;
     }
@@ -509,7 +516,7 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
   // --- FOCUS READING LOGIC BELOW ---
 
   // Worst case: a segment boundary on each byte (highly punctuated UTF-8 text).
-  if (!ensureTokenCapacity(word.length())) return;
+  if (!ensureTokenCapacity(word.size())) return;
 
   // Lambda helper to process and push individual sub-segments of the string
   // Use std::string_view to avoid heap allocations when slicing
@@ -554,8 +561,8 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
   };
 
   // Tokenize the string by alternating states (Word vs. Non-Word)
-  const unsigned char* ptr = reinterpret_cast<const unsigned char*>(word.c_str());
-  const unsigned char* end = ptr + word.length();
+  const unsigned char* ptr = reinterpret_cast<const unsigned char*>(word.data());
+  const unsigned char* end = ptr + word.size();
 
   const unsigned char* segmentStart = ptr;
   uint32_t firstCp = utf8NextCodepoint(&ptr);  // Consume the first char to determine initial state

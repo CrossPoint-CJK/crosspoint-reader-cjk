@@ -23,6 +23,74 @@ uint32_t utf8ComposePair(const uint32_t base, const uint32_t mark) {
 }
 }  // namespace
 
+bool utf8HasCombiningMark(const std::string_view in) {
+  const auto* p = reinterpret_cast<const unsigned char*>(in.data());
+  const auto* const end = p + in.size();
+  while (p < end) {
+    const auto* const before = p;
+    const uint32_t cp = utf8NextCodepoint(&p);
+    if (cp == 0) break;
+    if (utf8IsCombiningMark(cp)) return true;
+    if (p == before) break;  // malformed byte: do not stall
+  }
+  return false;
+}
+
+size_t utf8ComposeNfcTo(const std::string_view in, char* out, const size_t outCapacity) {
+  if (out == nullptr || outCapacity == 0) return 0;
+  size_t written = 0;
+  const auto append = [&](const uint32_t cp) -> bool {
+    char bytes[4];
+    size_t len = 0;
+    if (cp < 0x80) {
+      bytes[len++] = static_cast<char>(cp);
+    } else if (cp < 0x800) {
+      bytes[len++] = static_cast<char>(0xC0 | (cp >> 6));
+      bytes[len++] = static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+      bytes[len++] = static_cast<char>(0xE0 | (cp >> 12));
+      bytes[len++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+      bytes[len++] = static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+      bytes[len++] = static_cast<char>(0xF0 | (cp >> 18));
+      bytes[len++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+      bytes[len++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+      bytes[len++] = static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    if (written + len >= outCapacity) return false;
+    for (size_t i = 0; i < len; ++i) out[written + i] = bytes[i];
+    written += len;
+    return true;
+  };
+
+  const auto* p = reinterpret_cast<const unsigned char*>(in.data());
+  const auto* const end = p + in.size();
+  uint32_t base = 0;
+  bool haveBase = false;
+  while (p < end) {
+    const uint32_t cp = utf8NextCodepoint(&p);
+    if (cp == 0) break;
+    if (utf8IsCombiningMark(cp)) {
+      const uint32_t composed = haveBase ? utf8ComposePair(base, cp) : 0;
+      if (composed) {
+        base = composed;  // keep accumulating further marks onto the composed char
+        continue;
+      }
+      if (haveBase && !append(base)) return 0;
+      haveBase = false;
+      if (!append(cp)) return 0;
+    } else {
+      if (haveBase && !append(base)) return 0;
+      base = cp;
+      haveBase = true;
+    }
+  }
+  if (haveBase && !append(base)) return 0;
+  if (written >= outCapacity) return 0;
+  out[written] = '\0';
+  return written;
+}
+
 std::string utf8ComposeNfc(const std::string& in) {
   // Fast path: NFC composition can only change text that contains a combining
   // diacritical mark U+0300-036F (UTF-8 lead byte 0xCC or 0xCD). Plain ASCII and
