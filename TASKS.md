@@ -578,3 +578,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 两条可选路径（下次从这里接）：
 1. **小改动（推荐先试）**：`PageLine::deserialize` 用 `std::allocate_shared<TextBlock>(ArenaAlloc, arena)` —— 控制块与对象都走 `PageElementArena::take`，需要把 `TextBlock::deserialize` 拆成“构造由分配器做 + 填字段”两步；构建侧 `make_shared` 暂时不动。
 2. **彻底改动**：`PageLine` 改持 `TextBlock*`（非拥有），`TextBlock` 对象进 arena，`processLine` 回调签名从 `shared_ptr<TextBlock>` 改成指针/引用，需要同时改 `ParsedText` / `ChapterHtmlSlimParser` / `TextSettingsPreview` 等 5 处；`arena == nullptr` 回退用 `new (std::nothrow) TextBlock`。
+
+## TextBlock 进页 arena（2026-12-14，master `1a726c02`，gate 6/6）
+
+我接手实现（dev-3 预算耗尽）：`TextBlock::deserializeInto(file, TextBlock&)` + `TextBlock::constructIn(void*)`，`PageLine::deserialize` 把 TextBlock 放进 `PageElementArena` 并用 `PageLine(const TextBlock*, x, y)` 非拥有构造（析构时 `blockInArena` 负责调 `~TextBlock()`）；`getBlock()` 返回 `const TextBlock*`。
+
+真机 `tb1`：`abort=1`、渲染 8/24，崩点已不再是 128 B 控制块，而是 `ParsedText.cpp:214/220/710`（`measureWordWidth` 的 `std::string` 分配）：`request=816 maxAlloc=660 free=4704`。
