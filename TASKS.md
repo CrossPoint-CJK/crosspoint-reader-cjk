@@ -792,3 +792,9 @@ Panic reason: abort() at PC 0x421ca417
 | `fix5` | 0 | 0 | **24/24** | **995ms** | 0 | 9,316 | 5,620 | 0 | 0 |
 
 截图 `.pio/probe/final_ok.png`（800×480 横屏解码）显示完整清晰中文正文，无花屏/缺字。
+
+## Page::footnotes 未检查 resize（Store fault 真因）+ 复测（2026-12-15，master，gate 6/6）
+
+- `e9c8e34c`（dev-2）：定位到 `[OOM] request=512 maxAlloc=452 depth=2` 那个请求是 **`Page::footnotes` 的 `SmallChunkArray` resize**，返回值未检查 → 空块指针被当读缓冲 → `Store access fault`（`FatFile.cpp:846 ← HalStorage.cpp:207 ← Page.cpp:335`）。已加检查与守卫。
+- 真机复测：`fix7` `abort=0`、**24/24**、中位 **1019ms**、`prewarm_fail 0`、`MinFree 12,640 / MaxAlloc_min 12,788`、`reclaim 0`、`PTX 0`；`fix6` 为离群轮（18/24、中位 1919ms、MinFree 164）但**同样无崩溃**。
+- 连同 `uye54hiz41h19vbm7lv9kx6c`（预留区 rearm）：`fix3/fix4/fix5/fix7` 四轮均 **24/24、~1.0s、零崩溃**。
