@@ -730,3 +730,21 @@ dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:
 ```
 
 全程 `Free 15,680 / MinFree 560 / MaxAlloc 2,036`。三个缺陷：JPG 解码需 53,248 B 仍尝试；`cover buffer` 18,240 B 反复失败且每次重试；进阅读器前未取消封面流水线。已派 dev-2 修（先算后试、失败持久标记、进阅读器取消流水线、保留解析缓冲降级）。
+
+## 根因串起三个现象：主页封面吃 70 KB 不退（2026-12-15）
+
+同一份真机日志的堆账：
+
+```
+[HEAP] home-enter   free=95,036
+[HOME] thumb_v2_226.bmp 不存在 ×3（反复重生成）
+[MEM] Free 23,684 / MinFree 10,820 / MaxAlloc 18,420   ← 掉 70 KB
+[MEM] Free 11,148 / MinFree  3,096 / MaxAlloc  3,956
+```
+
+用户三个现象同源：
+1. **开书失败**：`[SCT] build fail site=buffer` / `[EHP] Couldn't allocate memory for buffer`；
+2. **内嵌图片黑边空白**：`ImageBlock::render` 解码失败时画黑框占位（`ImageBlock.cpp:353-355`），而 JPEG 解码要求 `MIN_FREE_HEAP = 20 KB + 32 KB = 53,248`（`JpegToBmpConverter.cpp:167-168`），当时仅 ~14 KB；
+3. **翻页慢**：prewarm 因头寸失败 → 逐字 overflow（每页 200+ SD 读）。
+
+已派 dev-2：进阅读器释放主页封面位图、封面失败持久化（不反复重试）、JPEG 解码前查 53,248 头寸。验收：`home-enter → 开书` 的 free 差距从 ~70 KB 降到 ≤10 KB。
