@@ -185,7 +185,17 @@ int SdCardFontSystem::beginPreview(GfxRenderer& renderer, const char* filePath, 
 
   SdCardFontFamilyInfo previewFamily;
   previewFamily.name = familyName;
-  previewFamily.files.push_back({filePath, pointSize, 0});
+  previewFamily.loose = true;
+  {
+    SdCardFontFileInfo previewFile;
+    const size_t len = std::strlen(filePath) + 1;
+    previewFile.name.reset(new (std::nothrow) char[len]);
+    if (!previewFile.name) return 0;
+    std::memcpy(previewFile.name.get(), filePath, len);
+    previewFile.pointSize = pointSize;
+    previewFile.style = 0;
+    previewFamily.files.push_back(std::move(previewFile));
+  }
   const int fontId = manager_.loadFamilyExtraSize(previewFamily, renderer, pointSize);
   if (fontId == 0) {
     residentFontsDirty_.store(true, std::memory_order_release);
