@@ -222,6 +222,13 @@ class SmallChunkArray {
 
   T* blockFor(const std::size_t index) const { return table_[index / kElementsPerBlock]; }
 
+ public:
+  // Base address of one block, for consumers that can prove a run stays inside it.
+  const T* blockData(const std::size_t blockIndex) const {
+    return blockIndex < blockCount_ ? table_[blockIndex] : nullptr;
+  }
+
+ private:
   T** table_ = nullptr;
   std::uint32_t size_ = 0;
   std::uint16_t blockCount_ = 0;

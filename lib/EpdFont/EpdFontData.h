@@ -206,13 +206,18 @@ typedef struct {
   /// Resolves a byte offset inside `bitmap` to a readable address. Null keeps the plain
   /// `bitmap + offset` behaviour, so every existing font is unaffected; a block-chained
   /// bitmap (SD fonts) installs a resolver here. Shares glyphMissCtx for the SD case.
-  const uint8_t* (*bitmapAt)(void* ctx, uint32_t offset);
+  const uint8_t* (*bitmapAt)(void* ctx, uint32_t offset, uint32_t length);
 
-  /// Address of one glyph's bitmap bytes. Uses the resolver when installed.
+  /// Address of one glyph's bitmap bytes. Uses the resolver when installed; the resolver
+  /// may return a scratch copy for a glyph that spans two storage blocks.
   const uint8_t* glyphBitmap(const EpdGlyph* glyph) const {
     if (glyph == nullptr || bitmap == nullptr) return nullptr;
-    return bitmapAt != nullptr ? bitmapAt(glyphMissCtx, glyph->dataOffset) : bitmap + glyph->dataOffset;
+    return bitmapAt != nullptr ? bitmapAt(bitmapCtx, glyph->dataOffset, glyph->dataLength) : bitmap + glyph->dataOffset;
   }
+
+  /// Context for bitmapAt. Separate from glyphMissCtx so a per-style resolver can be
+  /// installed while glyph misses still go to the font object.
+  void* bitmapCtx;
 
   /// Context pointer for glyphMissHandler (typically SdCardFont*).  Also used by
   /// GfxRenderer::getGlyphBitmap() to retrieve overflow bitmaps via SdCardFont.
