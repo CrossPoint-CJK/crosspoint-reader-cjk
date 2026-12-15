@@ -584,3 +584,10 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 我接手实现（dev-3 预算耗尽）：`TextBlock::deserializeInto(file, TextBlock&)` + `TextBlock::constructIn(void*)`，`PageLine::deserialize` 把 TextBlock 放进 `PageElementArena` 并用 `PageLine(const TextBlock*, x, y)` 非拥有构造（析构时 `blockInArena` 负责调 `~TextBlock()`）；`getBlock()` 返回 `const TextBlock*`。
 
 真机 `tb1`：`abort=1`、渲染 8/24，崩点已不再是 128 B 控制块，而是 `ParsedText.cpp:214/220/710`（`measureWordWidth` 的 `std::string` 分配）：`request=816 maxAlloc=660 free=4704`。
+
+## dev-3 续单成功 + [PEAK] 定位 layout（2026-12-14）
+
+- 上下文压缩后 dev-3 可继续：`3b2b44b4`（SharedIntervals 主机用例 + 接线契约检查）、`e25c7afa`（补 layout/bitmap/display 三点）。
+- 真机 `peak2`：`abort=0`，渲染 13/24，中位 3899ms，`prewarm_fail 21`，`MinFree 1368 / MaxAlloc_min 1012`。
+- `[PEAK]` 完整链路（page 1）：`enter 36,532 → prewarm 44,652 → layout 25,272 → bitmap 25,272 → display 25,272 → exit 25,272`。
+  **layout 一步吃掉 19.4 KB，且页结束后不返还（exit == layout）**；bitmap/display 不占增量。
