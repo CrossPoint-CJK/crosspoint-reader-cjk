@@ -798,3 +798,10 @@ Panic reason: abort() at PC 0x421ca417
 - `e9c8e34c`（dev-2）：定位到 `[OOM] request=512 maxAlloc=452 depth=2` 那个请求是 **`Page::footnotes` 的 `SmallChunkArray` resize**，返回值未检查 → 空块指针被当读缓冲 → `Store access fault`（`FatFile.cpp:846 ← HalStorage.cpp:207 ← Page.cpp:335`）。已加检查与守卫。
 - 真机复测：`fix7` `abort=0`、**24/24**、中位 **1019ms**、`prewarm_fail 0`、`MinFree 12,640 / MaxAlloc_min 12,788`、`reclaim 0`、`PTX 0`；`fix6` 为离群轮（18/24、中位 1919ms、MinFree 164）但**同样无崩溃**。
 - 连同 `uye54hiz41h19vbm7lv9kx6c`（预留区 rearm）：`fix3/fix4/fix5/fix7` 四轮均 **24/24、~1.0s、零崩溃**。
+
+## 章节页码总数冻结（2026-12-15，master，gate 6/6）
+
+用户反馈：页脚章节总数边翻边变（`1/4` → `2/6`）。机制是 `Section::estimatedTotalPages()` 为字节比 EMA 估算，随增量构建不断修正。
+
+- `6e112949`（dev-3）：新增 header-only `DisplayPageTotal`——`resolve()` 首次冻结估算值；构建完成后返回真值并清冻结；spine 变化或 `reset()` 重新冻结。`EpubReaderActivity` 持有实例，用于 `openReaderMenu` 与页脚两处显示，`onEnter` 重置。未改 `estimatedTotalPages`、KOReader 同步与 `getCurrentPosition`。
+- 真机：`tot2` `abort=0`、24/24、中位 1012ms、`prewarm_fail 0`、`MinFree 164 / MaxAlloc_min 6900`；`tot1` 为离群轮（12/24、reclaim 4880）但同样无崩溃。
