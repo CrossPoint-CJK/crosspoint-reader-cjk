@@ -291,31 +291,49 @@ const char* ParsedText::wordAt(void* ctx, const uint32_t index) {
   return static_cast<const ParsedText*>(ctx)->wordView(index).data();
 }
 
+bool ParsedText::reserveTokens(const size_t requiredSize) {
+  const size_t minCapacity =
+      std::min({wordOffsets.capacity(), wordLengths.capacity(), wordStyles.capacity(), wordContinues.capacity(),
+                wordNoSpaceBefore.capacity(), wordIsFocusSuffix.capacity()});
+  if (minCapacity >= requiredSize) return true;
+
+  size_t newCapacity = minCapacity < 16 ? 16 : minCapacity * 2;
+  while (newCapacity < requiredSize) newCapacity *= 2;
+
+  // Every array takes its own blocks; the guard's byte estimate is for the flat vectors it
+  // was written against, so it stays a conservative floor here: all six must be admitted
+  // before any token is added, or a refused block would leave the arrays at different lengths.
+  const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (!TokenCapacityGuard::canGrow(newCapacity, maxBlock)) {
+    [[maybe_unused]] const size_t requiredBytes = TokenCapacityGuard::bytesFor(newCapacity);
+    if (!tokenCapacityExhausted_) {
+      tokenCapacityExhausted_ = true;
+      LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
+              static_cast<unsigned>(requiredBytes), static_cast<unsigned>(maxBlock),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
+    }
+    ++tokenCapacityDrops_;
+    return false;
+  }
+
+  const bool offsetsOk = wordOffsets.reserve(newCapacity);
+  const bool lengthsOk = wordLengths.reserve(newCapacity);
+  const bool stylesOk = wordStyles.reserve(newCapacity);
+  const bool continuesOk = wordContinues.reserve(newCapacity);
+  const bool noSpaceOk = wordNoSpaceBefore.reserve(newCapacity);
+  const bool focusOk = wordIsFocusSuffix.reserve(newCapacity);
+  if (!(offsetsOk && lengthsOk && stylesOk && continuesOk && noSpaceOk && focusOk)) {
+    ++tokenCapacityDrops_;
+    return false;
+  }
+  return true;
+}
+
 void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Style style, const bool continues,
                           const bool noSpaceBefore, const bool isFocusSuffix) {
-  // Every token-vector growth happens here, including the single-token path that never calls
-  // ensureTokenCapacity(), so the vectors are admitted before the arena append. Six vectors
-  // reserve at once; without this a dense CJK paragraph aborts the firmware on reserve().
-  if (wordOffsets.size() + 1 > wordOffsets.capacity()) {
-    size_t newCapacity = wordOffsets.capacity() < 16 ? 16 : wordOffsets.capacity() * 2;
-    if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) {
-      if (!tokenCapacityExhausted_) {
-        tokenCapacityExhausted_ = true;
-        LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
-                static_cast<unsigned>(TokenCapacityGuard::bytesFor(newCapacity)),
-                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
-      }
-      ++tokenCapacityDrops_;
-      return;
-    }
-    wordOffsets.reserve(newCapacity);
-    wordLengths.reserve(newCapacity);
-    wordStyles.reserve(newCapacity);
-    wordContinues.reserve(newCapacity);
-    wordNoSpaceBefore.reserve(newCapacity);
-    wordIsFocusSuffix.reserve(newCapacity);
-  }
+  // Every token growth goes through the guard, including the single-token path that never
+  // calls ensureTokenCapacity(): six arrays take one 512 B block each before a token lands.
+  if (!reserveTokens(size() + 1)) return;
   // Probe first: append() would otherwise take a block on every word and fail on the ones
   // that do not fit, and each failure would run the allocator's reclaim path.
   // The arena drop is a refused growth like any other, so it is reported through the same
@@ -329,12 +347,15 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
     ++tokenCapacityDrops_;
     return;
   }
-  wordOffsets.push_back(offset);
-  wordLengths.push_back(static_cast<uint16_t>(word.size()));
-  wordStyles.push_back(style);
-  wordContinues.push_back(continues);
-  wordNoSpaceBefore.push_back(noSpaceBefore);
-  wordIsFocusSuffix.push_back(isFocusSuffix);
+  const bool offsetsOk = wordOffsets.push_back(offset);
+  const bool lengthsOk = wordLengths.push_back(static_cast<uint16_t>(word.size()));
+  const bool stylesOk = wordStyles.push_back(style);
+  const bool continuesOk = wordContinues.push_back(continues);
+  const bool noSpaceOk = wordNoSpaceBefore.push_back(noSpaceBefore);
+  const bool focusOk = wordIsFocusSuffix.push_back(isFocusSuffix);
+  if (!(offsetsOk && lengthsOk && stylesOk && continuesOk && noSpaceOk && focusOk)) {
+    ++tokenCapacityDrops_;  // capacity was admitted; a failure here is a broken invariant
+  }
 }
 
 void ParsedText::replaceWord(const size_t index, const std::string_view word) {
@@ -386,18 +407,17 @@ void ParsedText::eraseFront(const size_t count) {
       wordOffsets.resize(newOffsets.size());
     } else {
       LOG_ERR("PTX", "eraseFront rebuild failed blocks=%u", static_cast<unsigned>(rebuilt.blockCount()));
-      wordOffsets.erase(wordOffsets.begin(), wordOffsets.begin() + count);
+      wordOffsets.eraseFront(count);
     }
   }
-  wordLengths.erase(wordLengths.begin(), wordLengths.begin() + count);
-  wordStyles.erase(wordStyles.begin(), wordStyles.begin() + count);
-  wordContinues.erase(wordContinues.begin(), wordContinues.begin() + count);
-  wordNoSpaceBefore.erase(wordNoSpaceBefore.begin(), wordNoSpaceBefore.begin() + count);
-  wordIsFocusSuffix.erase(wordIsFocusSuffix.begin(), wordIsFocusSuffix.begin() + count);
+  wordLengths.eraseFront(count);
+  wordStyles.eraseFront(count);
+  wordContinues.eraseFront(count);
+  wordNoSpaceBefore.eraseFront(count);
+  wordIsFocusSuffix.eraseFront(count);
 
-  // `erase()` intentionally keeps vector capacity here. The compacted logical
-  // suffix prevents unbounded text growth, while retaining capacity avoids a
-  // throwing copy/reallocation in the embedded parser's hot path.
+  // Blocks are kept here: the compacted suffix prevents unbounded text growth, while
+  // reusing the blocks avoids new allocations in the embedded parser's hot path.
 }
 
 void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::Style fontStyle, const bool underline,
@@ -435,42 +455,10 @@ void ParsedText::addWord(const std::string_view inputWord, const EpdFontFamily::
     effectiveNoSpaceBefore = true;
   }
 
-  // Grow the six parallel token vectors only when the largest free block can hold all
-  // of them: reserve() throws bad_alloc on OOM and -fno-exceptions turns that into
-  // abort(). Returns false when the paragraph has to stop adding tokens instead.
+  // Grow the six token arrays through the shared admission (one 512 B block each).
   const auto ensureTokenCapacity = [&](const size_t additionalTokens) {
     if (additionalTokens == 0) return true;
-    const size_t requiredSize = size() + additionalTokens;
-    if (wordOffsets.capacity() >= requiredSize) return true;
-
-    size_t newCapacity = wordOffsets.capacity();
-    if (newCapacity < 16) {
-      newCapacity = 16;
-    }
-    while (newCapacity < requiredSize) {
-      newCapacity *= 2;
-    }
-
-    const size_t maxBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    if (!TokenCapacityGuard::canGrow(newCapacity, maxBlock)) {
-      [[maybe_unused]] const size_t requiredBytes = TokenCapacityGuard::bytesFor(newCapacity);
-      if (!tokenCapacityExhausted_) {
-        tokenCapacityExhausted_ = true;
-        LOG_ERR("PTX", "Token capacity exhausted: need=%u maxAlloc=%u free=%u tokens=%u",
-                static_cast<unsigned>(requiredBytes), static_cast<unsigned>(maxBlock),
-                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
-      }
-      ++tokenCapacityDrops_;
-      return false;
-    }
-
-    wordOffsets.reserve(newCapacity);
-    wordLengths.reserve(newCapacity);
-    wordStyles.reserve(newCapacity);
-    wordContinues.reserve(newCapacity);
-    wordNoSpaceBefore.reserve(newCapacity);
-    wordIsFocusSuffix.reserve(newCapacity);
-    return true;
+    return reserveTokens(size() + additionalTokens);
   };
 
   uint16_t breakOffsets[MAX_CJK_BREAK_OFFSETS];
@@ -724,8 +712,8 @@ WordWidths ParsedText::calculateWordWidths(const GfxRenderer& renderer, const in
 }
 
 std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
-                                                  WordWidths& wordWidths, std::vector<bool>& continuesVec,
-                                                  std::vector<bool>& noSpaceBeforeVec) {
+                                                  WordWidths& wordWidths, const TokenFlags& continuesVec,
+                                                  const TokenFlags& noSpaceBeforeVec) {
   if (wordOffsets.empty()) {
     return {};
   }
@@ -844,8 +832,8 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
 // Builds break indices while opportunistically splitting the word that would overflow the current line.
 std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, const int fontId,
                                                             const int pageWidth, WordWidths& wordWidths,
-                                                            std::vector<bool>& continuesVec,
-                                                            std::vector<bool>& noSpaceBeforeVec) {
+                                                            const TokenFlags& continuesVec,
+                                                            const TokenFlags& noSpaceBeforeVec) {
   const int firstLineIndent = resolveFirstLineIndent(true, renderer, fontId);
 
   std::vector<size_t> lineBreakIndices;
@@ -991,13 +979,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   // admitted before the first mutation, or a refused allocation aborts the firmware
   // halfway through the split. Refusing leaves the word unsplit: it stays on the page
   // intact, which is the safe degradation.
-  if (wordOffsets.size() + 1 > wordOffsets.capacity()) {
-    size_t newCapacity = wordOffsets.capacity() < 16 ? 16 : wordOffsets.capacity() * 2;
-    if (!TokenCapacityGuard::canGrow(newCapacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) {
-      ++tokenCapacityDrops_;
-      return false;
-    }
-  }
+  if (!reserveTokens(size() + 1)) return false;
   // One more width only needs a block when the current one is full; admit that block
   // before any mutation so a refusal leaves the word unsplit.
   constexpr size_t kWidthBlockBytes = SmallChunkArray<uint16_t, 512>::kElementsPerBlock * sizeof(uint16_t);
@@ -1028,11 +1010,17 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     ++wordArenaDrops_;
     return false;
   }
-  wordOffsets.insert(wordOffsets.begin() + wordIndex + 1, remainderOffset);
-  wordLengths.insert(wordLengths.begin() + wordIndex + 1, static_cast<uint16_t>(remainder.size()));
-  wordStyles.insert(wordStyles.begin() + wordIndex + 1, style);
+  // Capacity was admitted above, so every insert below fits into existing blocks; the
+  // results are still checked together so a broken invariant is counted, not ignored.
+  const bool offsetsInsOk = wordOffsets.insert(wordIndex + 1, remainderOffset);
+  const bool lengthsInsOk = wordLengths.insert(wordIndex + 1, static_cast<uint16_t>(remainder.size()));
+  const bool stylesInsOk = wordStyles.insert(wordIndex + 1, style);
   // The hyphen remainder is not a focus suffix - it starts fresh on the next line.
-  wordIsFocusSuffix.insert(wordIsFocusSuffix.begin() + wordIndex + 1, false);
+  const bool focusInsOk = wordIsFocusSuffix.insert(wordIndex + 1, false);
+  if (!(offsetsInsOk && lengthsInsOk && stylesInsOk && focusInsOk)) {
+    ++tokenCapacityDrops_;
+    return false;
+  }
 
   // Continuation flag handling after splitting a word into prefix + remainder.
   //
@@ -1063,13 +1051,17 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     return false;
   }
   wordWidths[wordIndex] = static_cast<uint16_t>(chosenWidth);
-  wordContinues.insert(wordContinues.begin() + wordIndex + 1, false);
-  wordNoSpaceBefore.insert(wordNoSpaceBefore.begin() + wordIndex + 1, false);
+  const bool continuesInsOk = wordContinues.insert(wordIndex + 1, false);
+  const bool noSpaceInsOk = wordNoSpaceBefore.insert(wordIndex + 1, false);
+  if (!(continuesInsOk && noSpaceInsOk)) {
+    ++tokenCapacityDrops_;
+    return false;
+  }
   return true;
 }
 
 void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const WordWidths& wordWidths,
-                             const std::vector<bool>& continuesVec, const std::vector<bool>& noSpaceBeforeVec,
+                             const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec,
                              const std::vector<size_t>& lineBreakIndices,
                              const std::function<void(std::shared_ptr<TextBlock>)>& processLine,
                              const GfxRenderer& renderer, const int fontId) {

@@ -23,9 +23,33 @@ def main() -> int:
         print("No host C++ compiler found", file=sys.stderr)
         return 1
     parsed = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.h").read_text(encoding="utf-8")
-    if "using WordWidths = SmallChunkArray<uint16_t, 512>;" not in parsed:
-        print("ParsedText.h: WordWidths must stay SmallChunkArray<uint16_t, 512>", file=sys.stderr)
-        return 1
+    for needle in (
+        "using WordWidths = SmallChunkArray<uint16_t, 512>;",
+        "using TokenOffsets = SmallChunkArray<uint32_t, 512>;",
+        "using TokenLengths = SmallChunkArray<uint16_t, 512>;",
+        "using TokenStyles = SmallChunkArray<EpdFontFamily::Style, 512>;",
+        "using TokenFlags = SmallChunkArray<uint8_t, 512>;",
+    ):
+        if needle not in parsed:
+            print(f"ParsedText.h: must stay {needle}", file=sys.stderr)
+            return 1
+    for banned in (
+        "std::vector<uint32_t> wordOffsets;",
+        "std::vector<uint16_t> wordLengths;",
+        "std::vector<EpdFontFamily::Style> wordStyles;",
+        "std::vector<bool> wordContinues;",
+        "std::vector<bool> wordNoSpaceBefore;",
+        "std::vector<bool> wordIsFocusSuffix;",
+    ):
+        if banned in parsed:
+            print(f"ParsedText.h: token arrays must not go back to {banned}", file=sys.stderr)
+            return 1
+    parsed_cpp = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp").read_text(encoding="utf-8")
+    for needle in ("wordOffsets.eraseFront(count);", "wordContinues.eraseFront(count);",
+                   "wordIsFocusSuffix.insert(wordIndex + 1, false);"):
+        if needle not in parsed_cpp:
+            print(f"ParsedText.cpp: missing chunk-array adaptation: {needle}", file=sys.stderr)
+            return 1
     with tempfile.TemporaryDirectory(prefix="chunk-array-") as temp_dir:
         binary = Path(temp_dir) / "ChunkArrayTest"
         build = subprocess.run(

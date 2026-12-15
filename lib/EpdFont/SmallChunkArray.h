@@ -49,6 +49,43 @@ class SmallChunkArray {
   // no allocation at all.
   bool canAppendOne() const { return size_ < blockCount_ * kElementsPerBlock; }
 
+  // Slots held across all blocks taken so far.
+  std::size_t capacity() const { return blockCount_ * kElementsPerBlock; }
+  bool empty() const { return size_ == 0; }
+
+  // Drops every element but keeps the blocks (reset() frees them).
+  void clear() { size_ = 0; }
+
+  // Takes blocks until `count` elements fit, without changing size().
+  bool reserve(const std::size_t count) {
+    const std::size_t neededBlocks = (count + kElementsPerBlock - 1) / kElementsPerBlock;
+    if (neededBlocks > kMaxBlocks) return false;
+    while (blockCount_ < neededBlocks) {
+      T* block = new (std::nothrow) T[kElementsPerBlock]();
+      if (block == nullptr) return false;
+      blocks_[blockCount_++] = block;
+    }
+    return true;
+  }
+
+  // Appends one element; false when a block was needed and could not be taken.
+  bool push_back(const T& value) {
+    if (!resize(size_ + 1)) return false;
+    (*this)[size_ - 1] = value;
+    return true;
+  }
+
+  // Removes the first `count` elements, shifting the rest down; blocks are kept.
+  void eraseFront(const std::size_t count) {
+    if (count == 0) return;
+    if (count >= size_) {
+      size_ = 0;
+      return;
+    }
+    for (std::size_t i = count; i < size_; ++i) (*this)[i - count] = (*this)[i];
+    size_ -= count;
+  }
+
   // Random-access iterator so std::sort (and friends) work on a block-chained array
   // unchanged: elements inside a block are contiguous, so dereferencing resolves through
   // the block table by index.
