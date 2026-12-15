@@ -100,4 +100,10 @@ class TextBlock final : public Block {
   BlockType getType() override { return TEXT_BLOCK; }
   bool serialize(HalFile& file) const;
   static std::unique_ptr<TextBlock> deserialize(HalFile& file);
+  // Fills an already-constructed block from the file, so a caller can place the object
+  // in a page arena instead of the heap (no per-line allocation or shared_ptr control block).
+  static bool deserializeInto(HalFile& file, TextBlock& block);
+  // Constructs an empty block in caller-provided storage (a page arena slot); the caller
+  // runs ~TextBlock() when the page goes away.
+  static TextBlock* constructIn(void* storage);
 };

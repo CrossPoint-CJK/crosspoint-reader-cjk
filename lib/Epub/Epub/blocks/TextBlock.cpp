@@ -371,7 +371,19 @@ bool TextBlock::serialize(HalFile& file) const {
   return true;
 }
 
+TextBlock* TextBlock::constructIn(void* storage) { return new (storage) TextBlock(); }
+
 std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
+  std::unique_ptr<TextBlock> block(new (std::nothrow) TextBlock());
+  if (!block) {
+    LOG_ERR("TXB", "OOM: TextBlock");
+    return nullptr;
+  }
+  if (!deserializeInto(file, *block)) return nullptr;
+  return block;
+}
+
+bool TextBlock::deserializeInto(HalFile& file, TextBlock& block) {
   uint16_t wc;
   uint8_t hasFocus;
   uint16_t textBytes;
@@ -383,54 +395,49 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   // (every word carries at least its NUL terminator).
   if (wc > 10000) {
     LOG_ERR("TXB", "Deserialization failed: word count %u exceeds maximum", wc);
-    return nullptr;
+    return false;
   }
   if ((wc == 0 && textBytes != 0) || (wc > 0 && textBytes < wc)) {
     LOG_ERR("TXB", "Deserialization failed: bad text size %u for %u words", textBytes, wc);
-    return nullptr;
+    return false;
   }
 
-  std::unique_ptr<TextBlock> block(new (std::nothrow) TextBlock());
-  if (!block) {
-    LOG_ERR("TXB", "OOM: TextBlock");
-    return nullptr;
-  }
-  block->numWords = wc;
-  block->textBytes = textBytes;
-  block->focusPresent = hasFocus != 0;
+  block.numWords = wc;
+  block.textBytes = textBytes;
+  block.focusPresent = hasFocus != 0;
 
   if (wc > 0) {
-    const size_t size = arenaSize(wc, block->focusPresent, textBytes);
-    block->arena = makeUniqueNoThrow<uint8_t[]>(size);
-    if (!block->arena) {
+    const size_t size = arenaSize(wc, block.focusPresent, textBytes);
+    block.arena = makeUniqueNoThrow<uint8_t[]>(size);
+    if (!block.arena) {
       LOG_ERR("TXB", "OOM: arena %u bytes", static_cast<uint32_t>(size));
-      return nullptr;
+      return false;
     }
-    if (file.read(block->arena.get(), size) != size) {
+    if (file.read(block.arena.get(), size) != size) {
       LOG_ERR("TXB", "Deserialization failed: arena read (%u bytes)", static_cast<uint32_t>(size));
-      return nullptr;
+      return false;
     }
-    block->bindArenaPointers();
+    block.bindArenaPointers();
 
     // Validate offsets before anything dereferences wordText(): offset 0 first,
     // strictly increasing, in bounds, and every word NUL-terminated (word i ends
     // at the byte before offset i+1; the last word at the last text byte).
-    const uint16_t* textOff = block->textOffArr;
-    const char* text = block->textArr;
+    const uint16_t* textOff = block.textOffArr;
+    const char* text = block.textArr;
     if (textOff[0] != 0 || text[textBytes - 1] != '\0') {
       LOG_ERR("TXB", "Deserialization failed: corrupt text layout");
-      return nullptr;
+      return false;
     }
     for (uint16_t i = 1; i < wc; i++) {
       if (textOff[i] <= textOff[i - 1] || textOff[i] >= textBytes || text[textOff[i] - 1] != '\0') {
         LOG_ERR("TXB", "Deserialization failed: corrupt word offset %u", i);
-        return nullptr;
+        return false;
       }
     }
   }
 
   // Style (alignment + margins/padding/indent)
-  BlockStyle& blockStyle = block->blockStyle;
+  BlockStyle& blockStyle = block.blockStyle;
   serialization::readPod(file, blockStyle.alignment);
   serialization::readPod(file, blockStyle.textAlignDefined);
   serialization::readPod(file, blockStyle.marginTop);
@@ -447,5 +454,5 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile& file) {
   serialization::readPod(file, blockStyle.directionDefined);
   serialization::readPod(file, blockStyle.characterSpacing);
 
-  return block;
+  return true;
 }
