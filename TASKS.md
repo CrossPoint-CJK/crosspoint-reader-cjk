@@ -605,3 +605,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `0a8aa28c`（dev-2）：六个 token 向量（wordOffsets/wordLengths/wordStyles/三个 bool 数组）改 `SmallChunkArray<T,512>`。
 - 真机 `tok1`：`abort=0`、`renders=8/24`、中位 3950ms、`prewarm_fail 7`、`MinFree 6460 / MaxAlloc_min 2036`（堆明显好转）。
 - 新阻塞不是崩：`[EHP] Couldn't allocate memory for buffer`（`ChapterHtmlSlimParser.cpp:1412` `XML_GetBuffer` 返回 null，buffer 1024，当时 maxAlloc=2036）→ 构建失败重复重试。已派 dev-3 做缓冲降级重试（1024→512→256）+ 对拍。
+
+## parse buffer 降级（2026-12-14，master，gate 6/6）
+
+- `7024ebf8`（dev-3）：`parseStep` 里 `XML_GetBuffer` 失败时 512/256 降档重试，成功继续，全失败才 Error；一节只打一行 fallback 日志。
+- 真机 `fb1`：`Failed during incremental section build` 从反复出现 → **0 次**；`abort=1`、渲染 10/24、中位 4131ms、`prewarm_fail 10`、`MinFree 2044 / MaxAlloc_min 1972`。
+- 新崩点：`std::vector<size_t> lineBreakIndices`（`ParsedText.cpp:672/679`）扩容要 688 B vs `maxAlloc=564`。已派 dev-2 扫 `ParsedText` 剩余 `std::vector`。
