@@ -260,7 +260,7 @@ const uint8_t* GfxRenderer::getGlyphBitmap(const EpdFontData* fontData, const Ep
       return sdFont->getOverflowBitmap(glyph);
     }
   }
-  return &fontData->bitmap[glyph->dataOffset];
+  return fontData->glyphBitmap(glyph);
 }
 
 void GfxRenderer::ensureSdCardFontReady(int fontId, const char* utf8Text, uint8_t styleMask) const {
