@@ -181,6 +181,8 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
 }  // namespace
 
 void EpubReaderActivity::onEnter() {
+  // A new reader session starts from a clean displayed total (see DisplayPageTotal).
+  displayPageTotal_.reset();
   HeapTrace::mark("reader-enter");
   Activity::onEnter();
 
@@ -287,10 +289,16 @@ void EpubReaderActivity::onExit() {
   }
 }
 
+int EpubReaderActivity::displayTotalPages() {
+  if (!section) return cachedChapterTotalPageCount;
+  return displayPageTotal_.resolve(section->isBuilding(), currentSpineIndex, section->estimatedTotalPages(),
+                                   static_cast<int>(section->pageCount));
+}
+
 void EpubReaderActivity::openReaderMenu() {
   prioritizeNextReaderRender();
   const int currentPage = section ? section->currentPage + 1 : 0;
-  const int totalPages = section ? section->estimatedTotalPages() : 0;
+  const int totalPages = section ? displayTotalPages() : 0;
   float bookProgress = 0.0f;
   if (epub->getBookSize() > 0 && section && section->estimatedTotalPages() > 0) {
     const float chapterProgress =
@@ -1145,7 +1153,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
   if (!KOREADER_STORE.hasCredentials()) return false;  // no-op: nothing to launch
 
   const int currentPage = section ? section->currentPage : nextPageNumber;
-  const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
+  const int totalPages = section ? displayTotalPages() : cachedChapterTotalPageCount;
   std::optional<uint16_t> paragraphIndex;
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     const uint16_t paragraphPage =
