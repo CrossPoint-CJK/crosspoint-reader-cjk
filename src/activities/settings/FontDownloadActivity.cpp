@@ -28,6 +28,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
+#include "network/NetHeadroom.h"
 #include "util/FontRepositoryUtil.h"
 #include "util/TaskWatchdog.h"
 
@@ -117,8 +118,6 @@ bool isValidBaseUrl(const std::string& url) {
 }
 
 constexpr size_t MAX_MANIFEST_FAMILY_JSON_BYTES = 4 * 1024;
-constexpr size_t MIN_NETWORK_FREE_HEAP_BYTES = 32 * 1024;
-constexpr size_t MIN_NETWORK_MAX_ALLOC_BYTES = 21492;
 
 bool seekToManifestFamilies(HalFile& file) {
   constexpr char KEY[] = "\"families\"";
@@ -1375,7 +1374,7 @@ void FontDownloadActivity::downloadPreview(int familyIndex, int fileIndex) {
   // Safety net: at this point the heap is the real TLS arena; a fragmented
   // heap here means the handshake would fail with wolfSSL -125, so restart
   // (a fresh boot defrags and retries from the family list).
-  if (ESP.getFreeHeap() < 32 * 1024 || ESP.getMaxAllocHeap() < 21 * 1024) {
+  if (!heapSufficientForNetworkTransfer()) {
     LOG_DBG("FONT", "Heap too fragmented for preview transfer: free=%d max=%d; silent-restarting", ESP.getFreeHeap(),
             ESP.getMaxAllocHeap());
     silentRestartToFonts();
@@ -1884,11 +1883,9 @@ int FontDownloadActivity::detailRowForFileIndex(const ManifestFamily& family, co
   return row;
 }
 bool FontDownloadActivity::heapSufficientForNetworkTransfer() const {
-  // TLS manifests and font files need a roughly contiguous arena. Thresholds
-  // sit just below the worst successful transfer measured on-device
-  // (35232/21492) so normal post-manifest runs never trip; cold-boot entries
-  // with a fragmented heap do.
-  return ESP.getFreeHeap() >= MIN_NETWORK_FREE_HEAP_BYTES && ESP.getMaxAllocHeap() >= MIN_NETWORK_MAX_ALLOC_BYTES;
+  // One floor for every TLS entry point: the same NetHeadroom constants HttpDownloader gates on,
+  // so a transfer that would be refused cannot be started here either.
+  return ESP.getFreeHeap() >= NET_TLS_MIN_FREE_BYTES && ESP.getMaxAllocHeap() >= NET_TLS_MIN_MAX_ALLOC_BYTES;
 }
 
 bool FontDownloadActivity::detailHasDeleteRow() const {
