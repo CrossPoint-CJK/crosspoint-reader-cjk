@@ -599,3 +599,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `2693fdcf`（dev-4）：FontDownload 两处 32 KiB/21 KiB 门槛统一到 `NetHeadroom` 34000/21492，含反证测试。
 - 真机 `ww1`：`abort=1`、渲染 15/24、中位 4345ms、`prewarm_fail 16`、`MinFree 1336 / MaxAlloc_min 1524`。崩点：`request=580 maxAlloc=564 free=4348`，`ParsedText.cpp:337`（六个 token 向量仍是 `std::vector` / `vector<bool>` 倍增）。已派 dev-2 把这六个也换 `SmallChunkArray`。
 - `[PEAK]` 观察：`layout` 后 free 从 24,852 → 22,176 → 21,604 → 19,956 → 18,168（每页约 −1~2 KB，不返还）。
+
+## token 向量分块（2026-12-14，master，gate 6/6）
+
+- `0a8aa28c`（dev-2）：六个 token 向量（wordOffsets/wordLengths/wordStyles/三个 bool 数组）改 `SmallChunkArray<T,512>`。
+- 真机 `tok1`：`abort=0`、`renders=8/24`、中位 3950ms、`prewarm_fail 7`、`MinFree 6460 / MaxAlloc_min 2036`（堆明显好转）。
+- 新阻塞不是崩：`[EHP] Couldn't allocate memory for buffer`（`ChapterHtmlSlimParser.cpp:1412` `XML_GetBuffer` 返回 null，buffer 1024，当时 maxAlloc=2036）→ 构建失败重复重试。已派 dev-3 做缓冲降级重试（1024→512→256）+ 对拍。
