@@ -34,11 +34,18 @@ def check_contracts() -> list[str]:
     if "static size_t requiredHeapBytes();" not in converter:
         failures.append("JpegToBmpConverter.h: requiredHeapBytes() must expose the real need")
 
+    epub_h = (ROOT / "lib" / "Epub" / "Epub.h").read_text(encoding="utf-8")
+    if "void markThumbnailUnavailable(int height) const;" not in epub_h:
+        failures.append("Epub.h: markThumbnailUnavailable() must exist so Home can skip without loading")
+
     home = (ROOT / "src" / "activities" / "home" / "HomeActivity.cpp").read_text(encoding="utf-8")
     for needle in (
         "cover_pipeline::heapAllowsCoverBuffer(largest, needed)",
         "coverBufferUnavailable = true;",
         "stopRecentCoverPipeline();",
+        "cover_pipeline::heapAllowsDecode(ESP.getFreeHeap(), requiredBytes)",
+        "epub.markThumbnailUnavailable(coverHeight)",
+        'HeapTrace::mark("cover-gen-done")',
     ):
         if needle not in home:
             failures.append(f"HomeActivity.cpp: missing cover-buffer admission {needle}")

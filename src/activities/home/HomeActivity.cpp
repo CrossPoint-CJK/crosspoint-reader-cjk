@@ -8,6 +8,7 @@
 #include <HalStorage.h>
 #include <HeapTrace.h>
 #include <I18n.h>
+#include <JpegToBmpConverter.h>
 #include <Utf8.h>
 #include <Xtc.h>
 #include <esp_heap_caps.h>
@@ -137,9 +138,17 @@ void HomeActivity::loadNextRecentCover(int coverHeight) {
     bool generated = false;
     if (FsHelpers::hasEpubExtension(book.path)) {
       Epub epub(book.path, "/.crosspoint");
-      // The reader already builds book.bin before adding an EPUB to recents.
-      // Never rebuild it from Home; load only the cached metadata needed for the cover.
-      if (epub.load(false, true)) {
+      // Decide before loading the book metadata and the zip: a decoder that cannot fit only
+      // fragments the heap, and the metadata read would be wasted. Marking the exact height
+      // path makes Home skip this book on every later entry.
+      const size_t requiredBytes = JpegToBmpConverter::requiredHeapBytes();
+      if (!cover_pipeline::heapAllowsDecode(ESP.getFreeHeap(), requiredBytes)) {
+        LOG_ERR("HOME", "Skipping cover for %s: heap %u < need %u", book.path.c_str(),
+                static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(requiredBytes));
+        epub.markThumbnailUnavailable(coverHeight);
+      } else if (epub.load(false, true)) {
+        // The reader already builds book.bin before adding an EPUB to recents.
+        // Never rebuild it from Home; load only the cached metadata needed for the cover.
         generated = epub.generateThumbBmp(coverHeight);
       }
     } else if (FsHelpers::hasXtcExtension(book.path)) {
@@ -152,6 +161,7 @@ void HomeActivity::loadNextRecentCover(int coverHeight) {
     if (!generated) {
       LOG_ERR("HOME", "Failed to generate cover thumbnail: %s", book.path.c_str());
     }
+    HeapTrace::mark("cover-gen-done");
 
     freeCoverBuffer();
     coverRendered = false;
