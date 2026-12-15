@@ -720,6 +720,27 @@ void loop() {
         logSerial.setTxTimeoutMs(1);
 #endif
 #ifdef ENABLE_SERIAL_INPUT_TEST
+      } else if (cmd.startsWith("READ:")) {
+        // Test-only: stream a file from the SD card so a crash report can be read without
+        // pulling the card. Never compiled into shipping firmware.
+        const String path = cmd.substring(5);
+        HalFile file;
+        if (Storage.openFileForRead("MAIN", path.c_str(), file)) {
+          logSerial.printf("READ_START:%u\n", static_cast<unsigned>(file.size()));
+          uint8_t chunk[256];
+          while (file.available()) {
+            const size_t read = file.read(chunk, sizeof(chunk));
+            if (read == 0) break;
+            logSerial.write(chunk, read);
+            yield();
+          }
+          logSerial.flush();
+          logSerial.printf("\nREAD_END\n");
+          file.close();
+        } else {
+          logSerial.printf("READ_FAIL:%s\n", path.c_str());
+        }
+        logSerial.flush();
       } else {
         handleSerialTestInputCommand(cmd);
 #endif

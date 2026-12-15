@@ -748,3 +748,18 @@ dev-3 未改代码，给出真实代价：mini bitmap 在 `FontDecompressor.cpp:
 3. **翻页慢**：prewarm 因头寸失败 → 逐字 overflow（每页 200+ SD 读）。
 
 已派 dev-2：进阅读器释放主页封面位图、封面失败持久化（不反复重试）、JPEG 解码前查 53,248 头寸。验收：`home-enter → 开书` 的 free 差距从 ~70 KB 降到 ≤10 KB。
+
+## 真机崩溃报告与两次修复（2026-12-15）
+
+加了仅测试环境编译的串口命令 `CMD:READ:<path>`（`src/main.cpp`，`ENABLE_SERIAL_INPUT_TEST` 下），从 SD 读出 `/crash_report.txt`：
+
+```
+Panic reason: abort() at PC 0x421ca417
+[ERR] [PTX] Dropping line: TextBlock allocation failed
+[OOM] request=64 maxAlloc=60 free=448 depth=0
+[OOM] request=80 maxAlloc=60 free=448 depth=1
+栈帧: GlobalNew.cpp:15 → ParsedText.cpp:686/703/1427
+```
+
+- `15b9aa22`（dev-2）：`addWord` 的 NFC 组合改栈缓冲，消除每词 `std::string`；真机复测后该崩点消失。
+- 真机 `fix1` 又露下一处：`[OOM] request=80 maxAlloc=36 free=456 depth=1` → `GlobalNew.cpp:15 → HalFile::Impl unique_ptr → SdCardFont.cpp:2014`（overflow 字形读取时现开 `.cpfont` 文件，抛出版分配）。已派 dev-2 把 `overflowFile_` 改为字体加载时常驻 + 开文件前加头寸门禁。
