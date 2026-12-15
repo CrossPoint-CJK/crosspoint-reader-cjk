@@ -570,3 +570,11 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - 真机 `stg1`：**`abort=0`、`renders=24/24`（首次全画完）**、中位 4465ms、`prewarm_fail 25`、`MinFree 272 / MaxAlloc_min 1268`。
 - 真机 `stg2`：`abort=1`、`renders=12/24`；崩点回到 `Page::deserialize → shared_ptr<TextBlock>` 控制块（`request=128 maxAlloc=84 free=644 depth=2`）。
 - 结果仍不稳定：同样固件两次一成一败；下一步是让 `TextBlock` 进页 arena（`Page::deserialize` 除 arena 块外零堆分配）。
+
+## 未完成：PageLine 的 shared_ptr<TextBlock> 控制块（2026-12-14 停在此处）
+
+现状：`stg1` 24/24 无 abort，`stg2` 因 `request=128 maxAlloc=84 free=644 depth=2`（`PageLine::deserialize` 的 `shared_ptr<TextBlock>` 控制块）abort。dev-3 的上下文预算耗尽，未改代码；分支仍在 `08cce15f`。
+
+两条可选路径（下次从这里接）：
+1. **小改动（推荐先试）**：`PageLine::deserialize` 用 `std::allocate_shared<TextBlock>(ArenaAlloc, arena)` —— 控制块与对象都走 `PageElementArena::take`，需要把 `TextBlock::deserialize` 拆成“构造由分配器做 + 填字段”两步；构建侧 `make_shared` 暂时不动。
+2. **彻底改动**：`PageLine` 改持 `TextBlock*`（非拥有），`TextBlock` 对象进 arena，`processLine` 回调签名从 `shared_ptr<TextBlock>` 改成指针/引用，需要同时改 `ParsedText` / `ChapterHtmlSlimParser` / `TextSettingsPreview` 等 5 处；`arena == nullptr` 回退用 `new (std::nothrow) TextBlock`。
