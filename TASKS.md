@@ -617,3 +617,9 @@ prewarm_fail=24/24   MinFree 988 / MaxAlloc 1780
 - `4500464e`（dev-2）：`ParsedText` 布局路径向量扫到 512 B 块链 + 受控 reserve；新增 `run_parsed_text_hotpath_vector_test.py`、`run_parsed_text_layout_budget_test.py`。
 - 真机 `sw1`：`abort=1`、渲染 9/24、中位 3785ms、`prewarm_fail 9`、`MinFree 1320 / MaxAlloc_min 2164`。
 - 新崩点：`request=2928 maxAlloc=2548 free=9496`，`ChapterHtmlSlimParser.cpp:245 → :291`（`startNewTextBlock` / `addWord`），剩下三个扁平 scratch 向量：`reorderedWordsScratch`(vector<string>)、`reorderedStylesScratch`、`visualOrderScratch`（`ParsedText.h:60-67`）。已派 dev-2 连同 `TextBlock` 构造边界一起改。
+
+## ParsedText 对象体积 + 行 scratch 块链（2026-12-14，master，gate 6/6）
+
+- `6f4d79e1`（dev-2）：行 scratch 与 `TextBlock` 分块构造；并找到 2928 B 请求的真因——`sizeof(ParsedText)` 里内联的 block 表，改为间接存储后 2928 → **420 B**。
+- 真机 `sz1`：`abort=1`、**渲染 20/24、中位 1881ms（当前最快）**、`prewarm_fail 9`、`MinFree 2764 / MaxAlloc_min 1012`。
+- 新崩点：`request=1056 maxAlloc=1012`，`std::__new_allocator<std::pair<int, FootnoteEntry>>` → `ChapterHtmlSlimParser.h:102 pendingFootnotes`（`FootnoteEntry` 128 B POD）。已派 dev-3 扫 `ChapterHtmlSlimParser`/`Page`/`Section`/`TextBlock` 里剩余扁平容器。
