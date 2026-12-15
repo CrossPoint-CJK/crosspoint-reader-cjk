@@ -85,11 +85,11 @@ bool PageImage::render(GfxRenderer& renderer, const int fontId, const int xOffse
   if (cancellation && cancellation->requested()) {
     return false;
   }
-  return imageBlock->render(renderer, xPos + xOffset, yPos + yOffset, cancellation);
+  return block->render(renderer, xPos + xOffset, yPos + yOffset, cancellation);
 }
 
 void PageImage::renderPlaceholder(GfxRenderer& renderer, const int xOffset, const int yOffset) const {
-  imageBlock->renderPlaceholder(renderer, xPos + xOffset, yPos + yOffset);
+  block->renderPlaceholder(renderer, xPos + xOffset, yPos + yOffset);
 }
 
 bool PageImage::serialize(HalFile& file) {
@@ -97,7 +97,7 @@ bool PageImage::serialize(HalFile& file) {
   serialization::writePod(file, yPos);
 
   // serialize ImageBlock
-  return imageBlock->serialize(file);
+  return block->serialize(file);
 }
 
 bool PageImage::deserialize(HalFile& file, PageElementArena& arena, std::vector<PageElement*>& out) {
@@ -106,13 +106,27 @@ bool PageImage::deserialize(HalFile& file, PageElementArena& arena, std::vector<
   serialization::readPod(file, xPos);
   serialization::readPod(file, yPos);
 
-  auto ib = ImageBlock::deserialize(file);
+  // The ImageBlock object lives in the page arena, like TextBlock in PageLine::deserialize:
+  // one arena block instead of a heap object plus a shared_ptr control block.
+  void* blockMemory = arena.take(sizeof(ImageBlock), alignof(ImageBlock));
+  if (blockMemory == nullptr) {
+    LOG_ERR("PGE", "Deserialization failed: could not allocate ImageBlock");
+    return false;
+  }
+  ImageBlock* ib = ImageBlock::constructIn(blockMemory);
+  if (!ImageBlock::deserializeInto(file, *ib)) {
+    ib->~ImageBlock();
+    LOG_ERR("PGE", "Deserialization failed: bad ImageBlock");
+    return false;
+  }
+
   void* memory = arena.take(sizeof(PageImage), alignof(PageImage));
   if (memory == nullptr) {
+    ib->~ImageBlock();
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageImage");
     return false;
   }
-  out.push_back(new (memory) PageImage(std::move(ib), xPos, yPos));
+  out.push_back(new (memory) PageImage(ib, xPos, yPos));
   return true;
 }
 

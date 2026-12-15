@@ -486,13 +486,47 @@ bool ImageBlock::serialize(HalFile& file) {
   return true;
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+ImageBlock* ImageBlock::constructIn(void* storage) { return new (storage) ImageBlock(); }
+
+bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block) {
+  // serialization::readString/readPod return void, so a truncated page would resize the
+  // string from a garbage length; read the length first and bound it.
+  const auto readBoundedString = [&file](std::string& out, const char* what) -> bool {
+    uint32_t length = 0;
+    if (file.read(&length, sizeof(length)) != sizeof(length)) {
+      LOG_ERR("IMG", "Deserialization failed: truncated %s length", what);
+      return false;
+    }
+    if (length > 1024) {
+      LOG_ERR("IMG", "Deserialization failed: %s length %u too large", what, static_cast<unsigned>(length));
+      return false;
+    }
+    out.resize(length);
+    if (length > 0 && file.read(&out[0], length) != length) {
+      LOG_ERR("IMG", "Deserialization failed: truncated %s", what);
+      return false;
+    }
+    return true;
+  };
   std::string path;
   std::string src;
-  serialization::readString(file, path);
-  serialization::readString(file, src);
-  int16_t w, h;
-  serialization::readPod(file, w);
-  serialization::readPod(file, h);
-  return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
+  if (!readBoundedString(path, "image path") || !readBoundedString(src, "source path")) return false;
+  int16_t w = 0;
+  int16_t h = 0;
+  if (file.read(&w, sizeof(w)) != sizeof(w) || file.read(&h, sizeof(h)) != sizeof(h)) {
+    LOG_ERR("IMG", "Deserialization failed: truncated dimensions");
+    return false;
+  }
+  block.imagePath = std::move(path);
+  block.srcPath = std::move(src);
+  block.width = w;
+  block.height = h;
+  return true;
+}
+
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+  std::unique_ptr<ImageBlock> block(new (std::nothrow) ImageBlock());
+  if (!block) return nullptr;
+  if (!deserializeInto(file, *block)) return nullptr;
+  return block;
 }

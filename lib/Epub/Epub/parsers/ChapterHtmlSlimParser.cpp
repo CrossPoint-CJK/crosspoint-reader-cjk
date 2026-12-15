@@ -343,13 +343,9 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
 
   currentPageNextY += topSpacing;
 
-  auto pageRule = std::shared_ptr<PageHorizontalRule>(
-      new (std::nothrow) PageHorizontalRule(width, ruleThickness, xPos, currentPageNextY));
-  if (!pageRule) {
-    LOG_ERR("EHP", "Failed to create PageHorizontalRule");
-    return;
-  }
-  if (currentPage->emplaceElement<PageHorizontalRule>(*pageRule) == nullptr) {
+  // Constructed straight in the page arena: the shared_ptr wrapper only added a
+  // control-block allocation for a two-field element.
+  if (currentPage->emplaceElement<PageHorizontalRule>(width, ruleThickness, xPos, currentPageNextY) == nullptr) {
     LOG_ERR("EHP", "OOM: PageHorizontalRule arena");
     return;
   }
@@ -766,13 +762,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   return;
                 }
                 int xPos = (self->viewportWidth - displayWidth) / 2;
-                auto pageImage =
-                    std::shared_ptr<PageImage>(new (std::nothrow) PageImage(imageBlock, xPos, self->currentPageNextY));
-                if (!pageImage) {
-                  LOG_ERR("EHP", "Failed to create PageImage");
-                  return;
-                }
-                if (self->currentPage->emplaceElement<PageImage>(*pageImage) == nullptr) {
+                // Constructed straight in the page arena: a shared-ownership wrapper
+                // only added a control-block allocation per image.
+                if (self->currentPage->emplaceElement<PageImage>(imageBlock, xPos, self->currentPageNextY) == nullptr) {
                   LOG_ERR("EHP", "OOM: PageImage arena");
                   return;
                 }
