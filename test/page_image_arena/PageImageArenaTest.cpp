@@ -21,6 +21,7 @@
 
 static bool g_counting = false;
 static size_t g_allocations = 0;
+static size_t g_maxSingle = static_cast<size_t>(-1);  // simulated largest-free-block (nothrow path)
 // Fixed-size log: recording into a std::vector here would recurse through operator new.
 static size_t g_sizes[64];
 static size_t g_sizeCount = 0;
@@ -44,6 +45,7 @@ void* operator new(const size_t size, const std::nothrow_t&) noexcept {
     ++g_allocations;
     if (g_sizeCount < 64) g_sizes[g_sizeCount++] = size;
   }
+  if (size > g_maxSingle) return nullptr;
   return std::malloc(size ? size : 1);
 }
 void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
@@ -51,6 +53,7 @@ void* operator new[](const size_t size, const std::nothrow_t&) noexcept {
     ++g_allocations;
     if (g_sizeCount < 64) g_sizes[g_sizeCount++] = size;
   }
+  if (size > g_maxSingle) return nullptr;
   return std::malloc(size ? size : 1);
 }
 void operator delete(void* p) noexcept { std::free(p); }
@@ -149,7 +152,8 @@ void checkImagePageMakesNoControlBlock() {
   require(g_imageConstructIn == 2, "ImageBlock must be constructed in the arena twice");
   require(g_legacyImageDeserialize == 0, "ImageBlock::deserialize must not be used on this path");
 
-  // Page object + two arena allocations per block (Block + storage) + vector growth (1,2).
+  // Page object + two arena allocations per block (Block + storage) + the element
+  // pointer table and its first 512 B block.
   const size_t expected = 1 + 2 * page->elementArena.blockCount() + 2;
   std::printf("image page: allocations=%zu expected=%zu blocks=%zu\n", g_allocations, expected,
               page->elementArena.blockCount());
@@ -177,6 +181,42 @@ void checkMixedPageMakesNoControlBlock() {
   require(g_allocations == expected, "mixed page must allocate only the Page and arena blocks");
 }
 
+// Page::elements must stay in 512 B pointer blocks: 64 pointers per block, so a 1 KiB
+// block would need a request the drained heap cannot serve. The alias check makes the
+// reversal explicit (changing it to 1024 fails here).
+void checkElementPointerBlocks() {
+  require(PageElements::kElementsPerBlock * sizeof(PageElement*) == 512,
+          "Page::elements must use 512 B pointer blocks");
+  require(PageElements::kElementsPerBlock == 64, "a 512 B block holds 64 element pointers");
+
+  PageHorizontalRule probe(10, 2, 0, 0);
+  g_maxSingle = 512;
+  PageElements small;
+  const bool smallOk = small.push_back(&probe);
+  g_maxSingle = 512;
+  SmallChunkArray<PageElement*, 1024> large;
+  const bool largeOk = large.push_back(&probe);
+  g_maxSingle = static_cast<size_t>(-1);
+  require(smallOk, "a 512 B element block must fit maxAlloc 512");
+  require(!largeOk, "a 1 KiB element block must not fit maxAlloc 512");
+}
+
+// A page with more elements than one block holds must chain pointer blocks and keep order.
+void checkManyElementsChainBlocks() {
+  std::vector<uint8_t> tags(100, TAG_PageImage);
+  g_deserializeIntoOk = true;
+  HalFile file = makePage(tags);
+  auto page = deserializeCounted(file);
+
+  require(page != nullptr, "100-element page must deserialize");
+  if (page == nullptr) return;
+  require(page->elements.size() == 100, "every element must be recorded");
+  require(page->elements.blockCount() == 2, "100 pointers must span two 512 B blocks");
+  for (size_t i = 0; i < page->elements.size(); ++i) {
+    require(page->elements[i]->getTag() == TAG_PageImage, "element order and tag must be preserved");
+  }
+}
+
 void checkFailedImageDeserializeReleasesBlock() {
   g_deserializeIntoOk = false;
   g_imageConstructIn = 0;
@@ -195,6 +235,8 @@ void checkFailedImageDeserializeReleasesBlock() {
 int main() {
   checkImagePageMakesNoControlBlock();
   checkMixedPageMakesNoControlBlock();
+  checkElementPointerBlocks();
+  checkManyElementsChainBlocks();
   checkFailedImageDeserializeReleasesBlock();
 
   if (failures != 0) {

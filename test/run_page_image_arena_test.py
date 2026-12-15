@@ -41,6 +41,10 @@ CONTRACTS = [
     (ROOT / "lib" / "Epub" / "Epub" / "Page.cpp", "if (!ImageBlock::deserializeInto(file, *ib)) {"),
     (ROOT / "lib" / "Epub" / "Epub" / "Page.cpp", "ib->~ImageBlock();"),
     (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "ImageBlock* block = nullptr;"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "using PageElements = SmallChunkArray<PageElement*, 512>;"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "PageElements elements;"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "if (!elements.push_back(element)) {"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.cpp", "if (!page->elements.reserve(count)) {"),
     (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "bool blockInArena = false;"),
     (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "const ImageBlock* getBlock() const { return block; }"),
     (ROOT / "lib" / "Epub" / "Epub" / "blocks" / "ImageBlock.h", "static ImageBlock* constructIn(void* storage);"),
@@ -56,6 +60,8 @@ BANNED = [
     (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp", "shared_ptr<PageImage>"),
     (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp", "shared_ptr<PageHorizontalRule>"),
     (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "std::shared_ptr<ImageBlock> imageBlock;"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.h", "std::vector<PageElement*> elements;"),
+    (ROOT / "lib" / "Epub" / "Epub" / "Page.cpp", "std::vector<PageElement*>&"),
 ]
 
 
