@@ -485,6 +485,7 @@ void EpubReaderActivity::runDeferredReaderWork() {
             }
             section->currentPage = page;
             lastPaintedPage = page;
+            lastRenderedSpine = currentSpineIndex;
             fallbackPaintedFor = pendingResumePage ? static_cast<int>(*pendingResumePage) : page;
             prioritizeNextReaderRender();
             requestUpdate();
@@ -1312,6 +1313,24 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     automaticPageTurnActive = false;
   };
 
+  // A chapter switch whose first build fails must not throw the reader out of the book:
+  // fall back to the last chapter that rendered a page, at the page it showed. Only used
+  // for a section with no pages yet (a fresh chapter), never for the book's first open.
+  const auto recoverToPreviousChapter = [&]() -> bool {
+    if (!section || section->pageCount > 0) return false;
+    if (lastRenderedSpine < 0 || lastRenderedSpine == currentSpineIndex) return false;
+    LOG_ERR("ERS", "Section %d build failed; returning to chapter %d page %d", currentSpineIndex, lastRenderedSpine,
+            lastPaintedPage < 0 ? 0 : lastPaintedPage);
+    currentSpineIndex = lastRenderedSpine;
+    nextPageNumber = lastPaintedPage < 0 ? 0 : lastPaintedPage;
+    pendingPageJump.reset();
+    pendingAnchor.clear();
+    pendingPercentJump = false;
+    resetSection();
+    requestUpdate();
+    return true;
+  };
+
   // edge case handling for sub-zero spine index
   if (currentSpineIndex < 0) {
     currentSpineIndex = 0;
@@ -1448,6 +1467,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         if (!built) {
           const auto site = section->lastBuildFailSite();
           LOG_ERR("ERS", "Failed to persist page data to SD site=%s", section_build::name(site));
+          if (recoverToPreviousChapter()) return;
           resetSection();
           showBuildError();
           return;
@@ -1562,6 +1582,12 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     if (!started) {
       LOG_ERR("ERS", "Failed to start partial extension build site=%s",
               section_build::name(section->lastBuildFailSite()));
+      if (recoverToPreviousChapter()) return;
+      if (section->pageCount > 0) {
+        // The partial still has readable pages: keep them and let the next render retry.
+        showBuildError();
+        return;
+      }
       resetSection();
       showBuildError();
       return;
@@ -1603,6 +1629,12 @@ void EpubReaderActivity::render(RenderLock&& lock) {
           requestUpdate();
           return;
         }
+      }
+      if (recoverToPreviousChapter()) return;
+      if (section->pageCount > 0) {
+        // Pages already laid out stay readable; the next render retries the rest.
+        showBuildError();
+        return;
       }
       resetSection();
       showBuildError();
@@ -1667,6 +1699,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                 requestUpdate();
                 return;
               }
+            }
+            if (recoverToPreviousChapter()) return;
+            if (section->pageCount > 0) {
+              showBuildError();
+              return;
             }
             resetSection();
             showBuildError();
@@ -1789,6 +1826,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
 
     const auto start = millis();
     lastPaintedPage = section->currentPage;
+    lastRenderedSpine = currentSpineIndex;
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft,
                    lock);
     if (lock.isStale()) {

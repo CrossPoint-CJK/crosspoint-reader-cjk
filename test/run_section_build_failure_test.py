@@ -15,8 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = ROOT / "test" / "section_build_failure"
 
+# StartActive is handled without failing (an active build is kept), so it has no
+# failBuild() call site; the rest must each record their site.
 SITES = [
-    "StartActive",
     "StreamContents",
     "OpenTmpFile",
     "BuildContextOom",
@@ -40,6 +41,12 @@ def check_contracts() -> list[str]:
     for site in SITES:
         if f"failBuild(section_build::FailSite::{site})" not in section:
             failures.append(f"Section.cpp: missing failBuild(section_build::FailSite::{site})")
+    # A chapter switch must not fail because a build is already running: keep it and
+    # report Started. The tmp .bin open is retried after removing a stale file.
+    if "build already active for spine" not in section or "return StartBuildResult::Started;" not in section:
+        failures.append("Section.cpp: startBuild must keep an already-active build instead of failing")
+    if "for (int attempt = 0; !binOpened && attempt < 3; ++attempt)" not in section:
+        failures.append("Section.cpp: the tmp .bin open must be retried")
     parser = (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp").read_text(encoding="utf-8")
     if "PARSE_BUFFER_FALLBACKS[] = {512, 256, 128, 64};" not in parser:
         failures.append("ChapterHtmlSlimParser.cpp: parse buffer fallbacks must reach 64 bytes")
@@ -50,6 +57,13 @@ def check_contracts() -> list[str]:
     for needle in ("kMaxSectionBuildRetries", "section_build::isRetryable(site)", "lastBuildFailSite()"):
         if needle not in reader:
             failures.append(f"EpubReaderActivity.cpp: missing retry wiring {needle}")
+    # A failed chapter-switch build must not throw the reader out of the book.
+    for needle in ("recoverToPreviousChapter", "lastRenderedSpine"):
+        if needle not in reader:
+            failures.append(f"EpubReaderActivity.cpp: missing chapter-switch fallback {needle}")
+    # The three non-fatal parser sites must log the heap state so the layer is visible.
+    if parser.count("free=%u max=%u") < 6:
+        failures.append("ChapterHtmlSlimParser.cpp: element/anchor failures must log free/max")
     return failures
 
 

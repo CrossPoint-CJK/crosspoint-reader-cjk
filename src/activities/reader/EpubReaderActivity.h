@@ -31,6 +31,9 @@ class EpubReaderActivity final : public Activity {
   std::optional<uint16_t> pendingResumePage;
   // Page actually painted last, so a deferred tick repaints only when the watermark advances.
   int lastPaintedPage = -1;
+  // Last chapter that rendered a page, so a failed chapter-switch build can fall back to it
+  // instead of leaving the reader (or bouncing to Home) on an empty section.
+  int lastRenderedSpine = -1;
   // Pending page that already got its fallback frame; one repaint per turn, not one per page built.
   int fallbackPaintedFor = -1;
   // Set when navigating to a footnote href with a fragment (e.g. #note1).
