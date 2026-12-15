@@ -776,3 +776,19 @@ Panic reason: abort() at PC 0x421ca417
   疑为分配失败返回 nullptr 未检查即当读缓冲使用。已派 dev-2 定位 512 B 请求来源并逐个检查返回值。
 - 并派 dev-3 评估“布局期应急预留区”（`OomSafeNet` tier1 接线），以终结“每修一处又露一处”的循环。
 - 工具：新增仅测试环境编译的 `CMD:READ:<path>`（`src/main.cpp`），用于从 SD 拉取 `/crash_report.txt`。
+
+## 系统性根治：预留区重新武装（2026-12-15，master，gate 6/6）
+
+`uye54hiz41h19vbm7lv9kx6c`（dev-3）找到真正的系统性问题：**tier1 预留区（`main.cpp:401 reserve(7KB)`）只在首次分配失败时释放一次，`reservationSpent` 永久为 true，之后再也不预留**——所以长段阅读从第二页起就没有安全网，abort 必然出现。
+
+修复：新增 `OomSafeNet::rearmReservation()`（临界区深度 ≠0 时拒绝、成功后复位日志标志），在 `Section::loadPage` 末尾的页边界调用；预留区被使用时打一行 `[OOM] reserve used size/free/maxAlloc/site`（一页最多一行）。主机新增 rearm 与临界区拒绝断言。
+
+**真机三轮（同书同脚本，24 页）**：
+
+| 轮次 | abort | panic | 渲染 | 中位 | prewarm_fail | MinFree | MaxAlloc_min | reclaim | PTX |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fix3` | 0 | 0 | **24/24** | **990ms** | 0 | 15,108 | 15,348 | 0 | 0 |
+| `fix4` | 0 | 0 | **24/24** | **1003ms** | 0 | 15,108 | 13,300 | 0 | 0 |
+| `fix5` | 0 | 0 | **24/24** | **995ms** | 0 | 9,316 | 5,620 | 0 | 0 |
+
+截图 `.pio/probe/final_ok.png`（800×480 横屏解码）显示完整清晰中文正文，无花屏/缺字。
