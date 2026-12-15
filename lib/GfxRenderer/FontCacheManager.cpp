@@ -90,8 +90,10 @@ void FontCacheManager::recordText(const char* text, int fontId, EpdFontFamily::S
     sdScan_.active = true;
     sdScan_.fontId = fontId;
     sdScan_.append(text, styleBit);
+    ++scanTextsToSd_;
     return;
   }
+  ++scanTextsToGroups_;
   if (!scanGroups_.append(text, fontId, styleBit)) {
     scanGroups_.noteSkipped(fontId);
   }
@@ -105,6 +107,8 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manage
   manager_->resetStats();
   manager_->sdScan_.reset();
   manager_->scanGroups_.reset();
+  manager_->scanTextsToSd_ = 0;
+  manager_->scanTextsToGroups_ = 0;
 }
 
 bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const void*),
@@ -141,8 +145,9 @@ bool FontCacheManager::PrewarmScope::endScanAndPrewarm(bool (*isCancelled)(const
   } else {
     reason = "empty-scan";
   }
-  LOG_INF("PW", "scan end result=%d reason=%s glyphs=%u maxAlloc=%u", completed ? 1 : 0, reason,
-          static_cast<unsigned>(scannedGlyphs),
+  LOG_INF("PW", "scan end result=%d reason=%s glyphs=%u toSd=%u toGroups=%u maxAlloc=%u", completed ? 1 : 0, reason,
+          static_cast<unsigned>(scannedGlyphs), static_cast<unsigned>(manager_->scanTextsToSd_),
+          static_cast<unsigned>(manager_->scanTextsToGroups_),
           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
   scan.reset();
 

@@ -60,5 +60,9 @@ class FontCacheManager {
   enum class ScanMode : uint8_t { None, Scanning };
   ScanMode scanMode_ = ScanMode::None;
   CjkCodepointScan sdScan_;
+  // Scan-time routing counters: an "empty" SD scan is only meaningful next to how many
+  // texts were routed to the SD branch versus to the other-font groups.
+  uint32_t scanTextsToSd_ = 0;
+  uint32_t scanTextsToGroups_ = 0;
   CjkScanTextGroups scanGroups_;
 };
