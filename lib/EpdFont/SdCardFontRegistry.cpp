@@ -4,7 +4,11 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <new>
+
+static_assert(sizeof(SdCardFontFileInfo) <= 16, "SdCardFontFileInfo grew");
 
 // --- SdCardFontFamilyInfo helpers ---
 
@@ -181,7 +185,13 @@ void SdCardFontRegistry::scanDirectory(const char* dirPath, SdCardFontFamilyInfo
     }
 
     SdCardFontFileInfo info;
-    info.path = std::string(dirPath) + "/" + nameBuffer;
+    const size_t nameLen = std::strlen(nameBuffer) + 1;
+    info.name.reset(new (std::nothrow) char[nameLen]);
+    if (!info.name) {
+      LOG_ERR("SDREG", "OOM: %zu byte font filename", nameLen);
+      continue;
+    }
+    std::memcpy(info.name.get(), nameBuffer, nameLen);
     info.pointSize = size;
     info.style = style;
     family.files.push_back(std::move(info));
@@ -225,6 +235,7 @@ void SdCardFontRegistry::scanRoot(const char* rootPath, std::vector<SdCardFontFa
 
       SdCardFontFamilyInfo family;
       family.name = nameBuffer;
+      family.root = rootPath;
       std::string subDirPath = std::string(rootPath) + "/" + nameBuffer;
       SdCardFontRegistry::scanDirectory(subDirPath.c_str(), family);
 
