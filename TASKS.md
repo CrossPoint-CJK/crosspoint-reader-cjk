@@ -859,3 +859,8 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 
 - `f96b0d24`（dev-2）：用**真实转换器 + 真实 JPEGDEC** 的主机夹具验证——135×226 与 600×800 在 **24 KB** 预算下均能解码；低于门槛时按新门禁拒绝（不再固定 53 KB）。新增 `test/run_jpeg_decode_fixture_test.py`。
 - 真机插图验证仍不可行（当前 SD 只有纯文字书）；结论以主机夹具 + 用户自有设备验证为准。
+
+## extractLine 失败传播（2026-12-16，gate 6/6）
+
+- `c6c5a30c`（dev-3）：`extractLine` 由 void 改 bool（13 个失败出口 `return false`、两条成功路径 `return true`）；`layoutAndExtractLines` 失败时置 `lineDropped_` 并跳过 `eraseFront`（保留 token）；新增 `lineDropped()/clearLineDropped()`；`ChapterHtmlSlimParser` 两处调用点检查后置 `pageBuildFailed_`，经 `parseStep → PageLineOom → Section` 上报。至此 reviewer 必须修 5 的**两半都已完成**。
+- 真机 `el1`：`abort=0`、渲染 22/24、中位 1112ms、`MinFree 1164 / MaxAlloc_min 1140`。
