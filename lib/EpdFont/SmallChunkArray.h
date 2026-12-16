@@ -244,7 +244,10 @@ class SmallChunkArray {
 
 template <typename T, std::size_t kBlockBytes>
 bool SmallChunkArray<T, kBlockBytes>::resize(const std::size_t count) {
-  if (count == 0) return true;
+  if (count == 0) {
+    size_ = 0;  // shrink to empty; blocks stay for reuse (clear() semantics)
+    return true;
+  }
   if (!reserve(count)) return false;
   size_ = static_cast<std::uint32_t>(count);
   return true;

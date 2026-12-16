@@ -8,6 +8,7 @@ namespace {
 
 struct Slot {
   uint8_t* bytes = nullptr;
+  void (*deleter)(void*) = nullptr;
   uint32_t count = 0;
   uint32_t ref = 0;
   uint8_t kind = 0;
@@ -55,6 +56,7 @@ const void* acquire(const Kind kind, const uint32_t count, const void* src, cons
   if (bytes == nullptr) return nullptr;
   std::memcpy(bytes, src, count * entryBytes);
   slot->bytes = bytes;
+  slot->deleter = [](void* p) { delete[] static_cast<uint8_t*>(p); };
   slot->count = count;
   slot->ref = 1;
   slot->kind = static_cast<uint8_t>(kind);
@@ -62,7 +64,8 @@ const void* acquire(const Kind kind, const uint32_t count, const void* src, cons
   return bytes;
 }
 
-const void* adopt(const Kind kind, const uint32_t count, void* owned, const std::size_t entryBytes) {
+const void* adopt(const Kind kind, const uint32_t count, void* owned, const std::size_t entryBytes,
+                  void (*deleter)(void*)) {
   if (owned == nullptr || count == 0 || entryBytes == 0) return nullptr;
   if (Slot* existing = findMatching(kind, count, entryBytes, owned)) {
     ++existing->ref;
@@ -71,6 +74,7 @@ const void* adopt(const Kind kind, const uint32_t count, void* owned, const std:
   Slot* slot = findFree();
   if (slot == nullptr) return nullptr;  // caller keeps `owned`
   slot->bytes = static_cast<uint8_t*>(owned);
+  slot->deleter = deleter != nullptr ? deleter : [](void* p) { delete[] static_cast<uint8_t*>(p); };
   slot->count = count;
   slot->ref = 1;
   slot->kind = static_cast<uint8_t>(kind);
@@ -83,8 +87,9 @@ void release(const void* table) {
   Slot* slot = findPointer(table);
   if (slot == nullptr || slot->ref == 0) return;
   if (--slot->ref == 0) {
-    delete[] slot->bytes;
+    if (slot->deleter != nullptr) slot->deleter(slot->bytes);
     slot->bytes = nullptr;
+    slot->deleter = nullptr;
     slot->count = 0;
     slot->kind = 0;
     slot->entryBytes = 0;

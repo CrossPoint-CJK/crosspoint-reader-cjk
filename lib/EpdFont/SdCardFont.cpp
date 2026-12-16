@@ -864,7 +864,8 @@ bool SdCardFont::load(const char* path) {
       // already shared, in which case the pool returns its copy and we free ours.
       PerStyle::BmpInterval16* ownedBmp = staging.release();
       const void* sharedBmp = SharedIntervals::adopt(SharedIntervals::Kind::Bmp, s.header.intervalCount, ownedBmp,
-                                                     sizeof(PerStyle::BmpInterval16));
+                                                     sizeof(PerStyle::BmpInterval16),
+                                                     &SharedIntervals::typedDelete<PerStyle::BmpInterval16>);
       if (sharedBmp != ownedBmp) delete[] ownedBmp;
       s.bmpIntervals = const_cast<PerStyle::BmpInterval16*>(static_cast<const PerStyle::BmpInterval16*>(sharedBmp));
       if (!s.bmpIntervals) {
@@ -887,8 +888,9 @@ bool SdCardFont::load(const char* path) {
         return false;
       }
       EpdUnicodeInterval* ownedFull = staging.release();
-      const void* sharedFull = SharedIntervals::adopt(SharedIntervals::Kind::Full, s.header.intervalCount, ownedFull,
-                                                      sizeof(EpdUnicodeInterval));
+      const void* sharedFull =
+          SharedIntervals::adopt(SharedIntervals::Kind::Full, s.header.intervalCount, ownedFull,
+                                 sizeof(EpdUnicodeInterval), &SharedIntervals::typedDelete<EpdUnicodeInterval>);
       if (sharedFull != ownedFull) delete[] ownedFull;
       s.fullIntervals = const_cast<EpdUnicodeInterval*>(static_cast<const EpdUnicodeInterval*>(sharedFull));
       if (!s.fullIntervals) {

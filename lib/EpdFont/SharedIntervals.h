@@ -25,7 +25,14 @@ const void* acquire(Kind kind, uint32_t count, const void* src, std::size_t entr
 // returned instead and `owned` stays with the caller (who must free it); otherwise `owned`
 // is stored in a slot and returned. Never copies when no match exists, so a large table is
 // not momentarily duplicated.
-const void* adopt(Kind kind, uint32_t count, void* owned, std::size_t entryBytes);
+// `owned` was allocated as an array of `entryBytes`-sized entries; `deleter` is how the pool
+// must free it again (it cannot assume uint8_t[]). Pass typedDelete<T>() for a typed array.
+const void* adopt(Kind kind, uint32_t count, void* owned, std::size_t entryBytes, void (*deleter)(void*) = nullptr);
+
+template <typename T>
+void typedDelete(void* pointer) {
+  delete[] static_cast<T*>(pointer);
+}
 
 // Drops one reference; the last user frees the bytes and clears the slot.
 void release(const void* table);
