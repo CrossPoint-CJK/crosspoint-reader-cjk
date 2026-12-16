@@ -2640,7 +2640,8 @@ ScreenshotInfo EpubReaderActivity::getScreenshotInfo() const {
   }
   if (section) {
     info.currentPage = section->currentPage + 1;
-    info.totalPages = section->estimatedTotalPages();
+    // Screenshot metadata is user-visible, so it shows the same frozen total as the footer.
+    info.totalPages = displayTotalPages();
     if (epub && epub->getBookSize() > 0 && info.totalPages > 0) {
       const float chapterProgress = static_cast<float>(section->currentPage) / static_cast<float>(info.totalPages);
       int pct = static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterProgress) * 100.0f + 0.5f);

@@ -24,8 +24,10 @@ class DisplayPageTotal {
       // the build is done.
       shown_ = building ? estimated : realCount;
       frozen_ = true;
-    } else if (!building && realCount > shown_) {
-      // The exact count may raise the number once; nothing may lower it afterwards.
+    } else if (!building) {
+      // Once the build is done the exact count is authoritative - even when it is smaller
+      // than the estimate we showed, because a stale larger number is simply wrong. After
+      // that, `building` flipping back to true (extension build) changes nothing.
       shown_ = realCount;
     }
     return shown_;

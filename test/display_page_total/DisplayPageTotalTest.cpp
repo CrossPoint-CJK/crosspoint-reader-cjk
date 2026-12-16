@@ -50,6 +50,21 @@ int main() {
   require(zeroFirst.frozen(), "a zero estimate must mark the section frozen");
   require(zeroFirst.resolve(true, 2, 8, 0) == 0, "while building the zero estimate stays frozen");
 
+  // Boundary 1: switching chapters must adopt the new chapter's own first value, never
+  // the previous chapter's number.
+  DisplayPageTotal chapters;
+  require(chapters.resolve(true, 1, 40, 0) == 40, "chapter 1 starts at its own estimate");
+  require(chapters.resolve(false, 1, 63, 12) == 12, "chapter 1 switches to its exact count");
+  require(chapters.resolve(true, 2, 5, 0) == 5, "chapter 2 must show its own estimate, not chapter 1's 12");
+  require(chapters.resolve(false, 2, 9, 20) == 20, "chapter 2 switches to its own exact count");
+
+  // Boundary 2: once the exact count is known, a later extension build must not change it.
+  DisplayPageTotal finished;
+  require(finished.resolve(true, 7, 4, 0) == 4, "chapter freezes its estimate");
+  require(finished.resolve(false, 7, 6, 30) == 30, "chapter switches to the exact count");
+  require(finished.resolve(true, 7, 11, 30) == 30, "an extension build must keep the exact count");
+  require(finished.resolve(false, 7, 11, 30) == 30, "the exact count stays put");
+
   // Reversal guard: without the freeze the value would follow the estimate.
   DisplayPageTotal unfrozen;
   const int first = unfrozen.resolve(true, 1, 4, 0);
