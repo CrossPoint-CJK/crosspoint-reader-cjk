@@ -854,3 +854,8 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
   根因与我的判断一致：封面列表异步变化导致 `selector - recentBooks.size()` 映射位移，旧高亮行落在脏区之外 → 两行同时高亮。
 - 真机 `hm1`：`abort=0`、**24/24**、中位 **1107ms**、`prewarm_fail 0`、`MinFree 13,940 / MaxAlloc_min 15,348`、`reclaim 0`、`PTX 0`。
 - 插图真机验证不可行：当前设备 SD 只有 `/Books/余华作品全集(套装共13册)...epub`（纯文字），漫画及其它书均不存在（用户换过设备/卡）。已改为让 dev-2 用**主机合成 fixture** 验证解码路径（小图须成功、大图须干净占位）。
+
+## 图像解码主机夹具（2026-12-16，gate 6/6）
+
+- `f96b0d24`（dev-2）：用**真实转换器 + 真实 JPEGDEC** 的主机夹具验证——135×226 与 600×800 在 **24 KB** 预算下均能解码；低于门槛时按新门禁拒绝（不再固定 53 KB）。新增 `test/run_jpeg_decode_fixture_test.py`。
+- 真机插图验证仍不可行（当前 SD 只有纯文字书）；结论以主机夹具 + 用户自有设备验证为准。
