@@ -966,3 +966,11 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - Lead 独立复核：抽查 4 个关键行（Inverted 的 Up/PageBack、NavNext 的 Inverted/CCW）与旧代码手算一致；三个独立变异（NavNext 提前 return、删前键镜像、把 layout 接回菜单轴）**全部 rc=1 FAIL**。
 - Portrait 上槽 `>`→`<` 的原因已写入 commit message 与 `docs/fork-features.md`。
 - `run_gate.py` 6/6（86 suites）。
+
+## 第六轮复审（reviewer `m81f4kgmhpqcptibn8f7tshi`，对 master `cabf9d02`）：**不进发布检查点**
+
+- **已确认无问题（重要）**：reviewer 独立编译 `31ae2093` 的真实旧 switch，逐行重算 golden **264/264**；旧新 wrapper 对比 **811,008/811,008** 全同（24 前键排列 x 24 设置 x 11 逻辑键 x 128 GPIO 态）。remap 机身键、X3 左/右语义恢复、factory nothrow、class/style/dir view、两个图像 runner 的 SIGKILL 隔离均通过。
+- **阻断 1（输入）**：键盘箭头**四种组合全反**。reviewer 从**实际内置 NotoSans 8 位图**复算：主题按 `(glyphY, -glyphX)` 旋转作图，用户所见坐标里 `<` 指向下、`>` 指向上。槽位顺序修复正确应保留，**动作字形要反过来**；并判定“直立 `>` 变 `<` 是回归”，dev-4 的原论证不成立。
+- **阻断 2-5（图像）**：长 `id` 仍 throwing（`pendingAnchorId` owning string + `new ParsedText` + 懒提取两处 `char*` 隐式构造）；**真实 OOM 与坏图未分开**（OOM 走 alt/skip 后仍正常提交缓存，正常图片可长期缺失）；1024 边界越界（`appendPath` 允许正好 1024、`normalisePathTo` 失败不更新长度仍写终止符）；`ImageBlock.cpp:575-594` 的 `srcLen + 1` 回绕。
+- **建议修**：golden 新鲜度检查**读的是已被改写的文件**（改一行仍 rc=0）；`uint8_t` 设置直接初始化 `bool` 触发 `-Wnarrowing`；alt 上限 1015 B；`docs/fork-features.md:79` 措辞条件不符。
+- 已分派：dev-4（键盘字形 + golden 新鲜度 + narrowing + 文档）、dev-2（四条图像阻断 + alt 边界）。
