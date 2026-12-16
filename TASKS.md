@@ -958,3 +958,11 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - ② `kImagePathCap` 512 → **1024**，URI 缓冲扩为 `pathA/pathB`，`src` href 存 arena；alt 改为**软失败**（图坏/探测失败回退 alt，不再整节失败）。
 - ③ `run_image_path_chain_test.py` / `run_image_path_build_test.py` 改为临时副本/shadow include，**不再改写真实生产源**（已核实无 `write_text` 目标为生产文件）。
 - Lead 核实四点全部成立；`run_gate.py` 6/6。
+
+## mapButton 真跑 harness（方案 B，2026-12-16，dev-4 `c2304d93`）
+
+- 新增 `src/input/ButtonMap.h`（83 行）作为**唯一决策点**，返回硬件位掩码；`NavNext/NavPrevious` 组合逻辑也在内；`mapButton` 只剩建 Context + 遍历掩码。
+- golden 表 `test/button_map/ButtonMapGolden.h`（264 行）由 `gen_golden.py` 按 **531a6566 的真实旧代码**转写生成；runner 先校新鲜度再逐行断言。
+- Lead 独立复核：抽查 4 个关键行（Inverted 的 Up/PageBack、NavNext 的 Inverted/CCW）与旧代码手算一致；三个独立变异（NavNext 提前 return、删前键镜像、把 layout 接回菜单轴）**全部 rc=1 FAIL**。
+- Portrait 上槽 `>`→`<` 的原因已写入 commit message 与 `docs/fork-features.md`。
+- `run_gate.py` 6/6（86 suites）。
