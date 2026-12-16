@@ -916,3 +916,10 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 
 - `test/run_image_path_chain_test.py`：负对照改为**真改写生产源文件并重跑**，实测检出：`probe failure no longer fails the build`（1 契约）、`src/alt are std::string again`（4 契约）、`path-too-long no longer fails the build`（1 契约）；helper 变异触发 SIGABRT。gate 6/6。
 - 回应第四轮复审「新负对照仅变异副本文本、未真跑变异源」。
+
+## 断行表定点注入（2026-12-16，dev-3 `3fb83e54`）
+
+- 按块序号（标定值 **34**，非 reviewer 猜的 8）定点拒绝最终断行表；gate 6/6。
+- Lead 独立真变异验证：去掉 `ParsedText.cpp:881`（非断词路径）的 `lineDropped_ = true` → 测试 `rc=1` FAIL ✅。
+- **发现新缺口**：去掉 `ParsedText.cpp:963`（断词路径）的 `lineDropped_ = true` → 测试 `rc=0` 仍通过 ❌。已派 dev-3 补该档并自检全部 `lineDropped_` 站点的测试覆盖。
+- dev-4 `7b350dd4` 因基于旧基线 cherry-pick 冲突，未合；已改派 **S2** 策略（菜单上下与 `sideButtonLayout` 解耦），待其新提交。
