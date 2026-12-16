@@ -86,13 +86,17 @@ int main() {
 
   // Sync/persistence use the live total, never the frozen display one: freezing 4 for a
   // chapter that really has 40 pages must not leak into progress.bin or the sync payload.
-  require(liveTotalPages(true, 4, 0) == 4, "while building the live total is the estimate");
-  require(liveTotalPages(false, 4, 40) == 40, "a finished chapter reports its real page count");
+  require(liveTotalPages(true, false, 4, 0) == 4, "while building the live total is the estimate");
+  require(liveTotalPages(false, false, 4, 40) == 40, "a finished chapter reports its real page count");
+  // An inactive partial is NOT finished: its watermark must not become the live total.
+  require(liveTotalPages(false, true, 40, 4) == 40, "an inactive partial uses the extrapolated estimate");
+  require(liveTotalPages(true, true, 40, 4) == 40, "a rebuilding partial uses the extrapolated estimate");
   DisplayPageTotal display;
   require(display.resolve(true, 1, 4, 0) == 4, "display freezes the early estimate");
   require(display.resolve(false, 1, 4, 40) == 40, "display switches to the real count once the build ends");
-  require(liveTotalPages(false, 4, 40) == 40, "the sync value stays 40 while the display stays 4");
-  require(display.shown() == liveTotalPages(false, 4, 40), "after the build the display and the sync value agree");
+  require(liveTotalPages(false, false, 4, 40) == 40, "the sync value stays 40 while the display stays 4");
+  require(display.shown() == liveTotalPages(false, false, 4, 40),
+          "after the build the display and the sync value agree");
 
   // The sequence the user signed off on: estimate 40 -> exact 100 -> extension estimate 109
   // must read 40 ... 40, 100, 100, 100 (exactly one jump, and only to the real value).

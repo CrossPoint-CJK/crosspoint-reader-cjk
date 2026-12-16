@@ -291,16 +291,21 @@ void EpubReaderActivity::onExit() {
 
 int EpubReaderActivity::liveTotalPages() const {
   if (!section) return cachedChapterTotalPageCount;
-  return ::liveTotalPages(section->isBuilding(), static_cast<int>(section->estimatedTotalPages()),
-                          static_cast<int>(section->pageCount));
+  // "No active build" is not "complete": an old partial is readable and its extension build
+  // starts later, so the live value must be the same extrapolated estimate the rest of the
+  // reader uses, not the watermark pageCount.
+  return static_cast<int>(section->estimatedTotalPages());
 }
 
 int EpubReaderActivity::displayTotalPages() const {
   if (!section) return cachedChapterTotalPageCount;
   const bool building = section->isBuilding();
+  // The exact count only exists for a finished, non-partial section; a partial keeps the
+  // frozen estimate until its extension build actually completes.
+  const bool exact = !building && !section->isPartial();
   const int estimated = section->estimatedTotalPages();
   const int real = static_cast<int>(section->pageCount);
-  const int shown = displayPageTotal_.resolve(building, currentSpineIndex, estimated, real);
+  const int shown = displayPageTotal_.resolve(!exact, currentSpineIndex, estimated, real);
 #ifdef ENABLE_SERIAL_LOG
   // Proof for the device log that the shown total is constant across page turns.
   LOG_INF("TOT", "spine=%d building=%d estimated=%d real=%d shown=%d", currentSpineIndex, building ? 1 : 0, estimated,
@@ -311,8 +316,13 @@ int EpubReaderActivity::displayTotalPages() const {
 
 void EpubReaderActivity::openReaderMenu() {
   prioritizeNextReaderRender();
-  const int currentPage = section ? section->currentPage + 1 : 0;
+  int currentPage = section ? section->currentPage + 1 : 0;
   const int totalPages = section ? displayTotalPages() : 0;
+  // Clamp exactly like the footer so the menu and the footer cannot disagree after a page
+  // index is rebased.
+  if (currentPage < 0) currentPage = 0;
+  if (totalPages > 0 && currentPage > totalPages) currentPage = totalPages;
+  if (totalPages == 0 && currentPage > 0) currentPage = 0;
   float bookProgress = 0.0f;
   // Same denominator as the "n/m" shown next to it: the frozen total. Using the live
   // estimate here made the percentage move while the page count stayed put.
@@ -1085,9 +1095,11 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     }
     case EpubReaderMenuActivity::MenuAction::GO_TO_PERCENT: {
       float bookProgress = 0.0f;
-      const int shownTotal = displayTotalPages();
-      if (epub && epub->getBookSize() > 0 && section && shownTotal > 0) {
-        const float chapterProgress = static_cast<float>(section->currentPage + 1) / static_cast<float>(shownTotal);
+      // Navigation must use the live ratio: a frozen 4 for a 40-page chapter would clamp the
+      // starting percentage to 100% and confirm would jump to the end of the book.
+      const int liveTotal = liveTotalPages();
+      if (epub && epub->getBookSize() > 0 && section && liveTotal > 0) {
+        const float chapterProgress = static_cast<float>(section->currentPage + 1) / static_cast<float>(liveTotal);
         bookProgress = epub->calculateProgress(currentSpineIndex, chapterProgress) * 100.0f;
       }
       const int initialPercent = clampPercent(static_cast<int>(bookProgress + 0.5f));

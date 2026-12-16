@@ -56,9 +56,10 @@ class DisplayPageTotal {
 };
 
 // The value internal paths (progress persistence, KOReader sync, resume) must use: the
-// exact count once the build is done, the live estimate while it is still running. It is
-// deliberately NOT the frozen display total - writing a frozen 4 for a 40-page chapter
-// makes the remote side remap pages against the wrong length.
-inline int liveTotalPages(const bool building, const int estimated, const int realCount) {
-  return building ? estimated : realCount;
+// extrapolated estimate, which is the exact count only for a finished, non-partial
+// section. It is deliberately NOT the frozen display total - writing a frozen 4 for a
+// 40-page chapter makes the remote side remap pages against the wrong length.
+inline int liveTotalPages(const bool building, const bool partial, const int estimated, const int realCount) {
+  if (building || partial) return estimated;
+  return realCount;
 }
