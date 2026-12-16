@@ -930,3 +930,9 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - 附带：`bb55e7c1` 键盘侧键提示按 resolved roles 排序；`7b350dd4` remap 页改用物理键身份（`wasPressedPhysicalSideUpper/Lower`）。
 - 测试改为 S2 不变式 + 三个真变异负对照。
 - **Lead 独立变异验证**：①删掉 `spatialUp` 的 Inverted 镜像 → 测试 `rc=1` FAIL；②把 layout 重新接回菜单轴 → `rc=1` FAIL。两者均被检出。
+
+## 断词路径定点注入 + 全站点变异自检（2026-12-16，dev-3 `37167fcd` → master `26ef8ab6`）
+
+- 新增断词路径断行表注入（rejectBlock=6）与 dp/ans 注入（rejectBlock=16）。
+- **Lead 独立复核其自检表，结果逐条一致**：`713 rc=0 NOT COVERED`；`745/785/881/963 rc=1 COVERED`。此前我发现的 963 缺口已补上。
+- `713`（`extractLine` 返回 false 后置位）未覆盖，原因是夹具 `TextBlock` 为空实现。已授权在**仅测试夹具侧**使其可失败（禁止在 `lib/Epub/` 加任何测试钩子），并要求反证。
