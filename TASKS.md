@@ -872,3 +872,10 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - `c44a9f44`（dev-4，cherry-pick `635efe3f`）：建议修 5（`Section::loadPage` 用 `validAttempt`——有效尝试失败也 rearm、越界不 rearm；`renderContents` 释放页后新增 rearm 重试）+ 建议修 7（`SharedIntervals::adopt` 移除默认 deleter，改为必需参数）+ 测试（rearm 两真实源 + 两个 mutation）。
 - 真机 `fp1`：`abort=0`、渲染 23/24、中位 **1098ms**、`prewarm_fail 2`、`MinFree 4304 / MaxAlloc_min 3188`、无 panic。
 - 仍待办（已派）：裸 `new Page`（`ChapterHtmlSlimParser.cpp:210,742,752,1582,1589`）与 `ImageBlock.cpp:544` 的 throwing `resize`（dev-2）；测试缺口 B2/B3（dev-4）。
+
+## Reviewer 修复批次 3（2026-12-16，master `809ba7e2`，gate 6/6）
+
+- `14fb4be4`（dev-4，cherry-pick `a79f5ae9`）：B2——断词宽度块定点拒绝（nothrow new 钩子 + breakOffsets 存根拒绝下一个 512 B 宽度块），新增 256→257 边界用例（命中宽度块、无半写、原词与 256 词数不变）+ 健康堆对照。
+- `e10e58cc`（dev-2，cherry-pick 后为 `809ba7e2` 的父）：图像失败路径保持 XML 深度并置失败；新增 `newPage()`（nothrow）替换全部**裸 `new Page`**（`grep "new Page()"` 归零）；内联图像路径改为**不抛的存储**（`ImageBlock.cpp` 的 throwing `resize` 移除）。新增 `run_image_failure_depth_test.py`。
+  - 合并冲突解决：`ChapterHtmlSlimParser.cpp` 5 处冲突**取 dev-2 版本**（它覆盖了 dev-3 早先的深度修复并额外解决裸 `new Page`）；解决后 `pageBuildFailed_` 引用 11 处、`newPage(` 9 处、裸 `new Page()` 0 处。
+- B3（PageImageArenaTest 的 inventory/UBSan 负对照）已单开给 dev-4。
