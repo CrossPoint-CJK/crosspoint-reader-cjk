@@ -923,3 +923,10 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - Lead 独立真变异验证：去掉 `ParsedText.cpp:881`（非断词路径）的 `lineDropped_ = true` → 测试 `rc=1` FAIL ✅。
 - **发现新缺口**：去掉 `ParsedText.cpp:963`（断词路径）的 `lineDropped_ = true` → 测试 `rc=0` 仍通过 ❌。已派 dev-3 补该档并自检全部 `lineDropped_` 站点的测试覆盖。
 - dev-4 `7b350dd4` 因基于旧基线 cherry-pick 冲突，未合；已改派 **S2** 策略（菜单上下与 `sideButtonLayout` 解耦），待其新提交。
+
+## 侧键 S2（菜单空间轴与 layout 解耦，2026-12-16，dev-4 `bb55e7c1`/`7b350dd4`/`2979cb9c`）
+
+- `SideButtonMap::resolve` 改为：菜单 `up/down = spatialUp/spatialDown(followOrientation, orientation)`（**与 layout 无关**）；翻页 `previous/next` 走 `sideButtonLayout`，Landscape CCW + follow 时 swap，`Disabled` 置 `kNone`（菜单不受影响）。
+- 附带：`bb55e7c1` 键盘侧键提示按 resolved roles 排序；`7b350dd4` remap 页改用物理键身份（`wasPressedPhysicalSideUpper/Lower`）。
+- 测试改为 S2 不变式 + 三个真变异负对照。
+- **Lead 独立变异验证**：①删掉 `spatialUp` 的 Inverted 镜像 → 测试 `rc=1` FAIL；②把 layout 重新接回菜单轴 → `rc=1` FAIL。两者均被检出。
