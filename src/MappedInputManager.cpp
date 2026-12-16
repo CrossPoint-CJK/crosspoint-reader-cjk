@@ -107,6 +107,16 @@ bool MappedInputManager::sideUpIsPhysicalUpper() const {
   return side.up == SideButtonMap::kPhysicalUpper;
 }
 
+bool MappedInputManager::wasPressedPhysicalSideUpper() const {
+  const auto orientation = toFrontButtonOrientation(currentOrientation());
+  return gpio.wasPressed(SideButtonMap::spatialUp(SETTINGS.frontButtonFollowOrientation, orientation));
+}
+
+bool MappedInputManager::wasPressedPhysicalSideLower() const {
+  const auto orientation = toFrontButtonOrientation(currentOrientation());
+  return gpio.wasPressed(SideButtonMap::spatialDown(SETTINGS.frontButtonFollowOrientation, orientation));
+}
+
 bool MappedInputManager::checkBluetooth(const Button button, const BtFn pageBackFn, const BtFn pageForwardFn) const {
   if (!bluetoothPageTurnState) return false;
   switch (button) {

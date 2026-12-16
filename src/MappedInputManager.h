@@ -67,6 +67,9 @@ class MappedInputManager {
   int getPressedFrontButton() const;
   // True when the resolved Button::Up role sits on the physically upper side key today.
   bool sideUpIsPhysicalUpper() const;
+  // Physical side identity for configuration screens: ignores sideButtonLayout.
+  bool wasPressedPhysicalSideUpper() const;
+  bool wasPressedPhysicalSideLower() const;
 
   // True when linear previous/next semantics need an axis swap that is not already handled by remapping
   // the four front hardware roles. This is keyed on the live rendered orientation, never only the persisted

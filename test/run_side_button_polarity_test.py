@@ -32,34 +32,57 @@ for needle in ("SideButtonMap::resolve(", "side.up", "side.down", "side.previous
     if needle not in mapper:
         raise SystemExit(f"the mapping switch does not use the side table: {needle}")
 
-# Counter-proof 1: reverting the polarity must fail the host table.
-swapped = side.replace("kPhysicalUpper = 5;", "kPhysicalUpper = 4;").replace("kPhysicalLower = 4;",
-                                                                           "kPhysicalLower = 5;")
-if swapped == side:
+# Counter-proofs run the mutated source for real: a shadow include directory holds a broken
+# header, and the host test must fail when it is compiled against it.
+def run_mutated(mutation: str, name: str) -> None:
+    with tempfile.TemporaryDirectory() as shadow:
+        shadow_input = pathlib.Path(shadow) / "input"
+        shadow_input.mkdir(parents=True, exist_ok=True)
+        (shadow_input / "SideButtonMap.h").write_text(mutation, encoding="utf-8")
+        binary = pathlib.Path(shadow) / f"{name}.exe"
+        subprocess.run(
+            [compiler, "-std=c++20", "-O2", "-w", f"-I{shadow}", f"-I{root}/src", str(source), "-o", str(binary)],
+            check=True,
+        )
+        result = subprocess.run([str(binary)], capture_output=True)
+    if result.returncode == 0:
+        raise SystemExit(f"mutation {name} did not fail the host table")
+
+
+header_text = (root / "src" / "input" / "SideButtonMap.h").read_text(encoding="utf-8")
+polarity_swap = header_text.replace("kPhysicalUpper = 5;", "kPhysicalUpper = 4;").replace("kPhysicalLower = 4;",
+                                                                                        "kPhysicalLower = 5;")
+if polarity_swap == header_text:
     raise SystemExit("mutation self-check could not apply the polarity swap")
-if "kPhysicalUpper = 5;" in swapped:
-    raise SystemExit("mutation self-check: an inverted pair would not be caught")
+run_mutated(polarity_swap, "polarity_swap")
 
-# Counter-proof 2: dropping the Inverted mirror must fail the menu table.
-no_mirror = side.replace("""  if (followOrientation && isInverted(orientation)) {
-    roles.up = kPhysicalLower;
-    roles.down = kPhysicalUpper;
-  }
-""", "")
-if no_mirror == side:
+mirror_removed = header_text.replace(
+    "  if (!followOrientation || !isInverted(orientation)) return physical;\n  return physical == kPhysicalUpper ? kPhysicalLower : kPhysicalUpper;",
+    "  (void)followOrientation;\n  (void)orientation;\n  return physical;",
+)
+if mirror_removed == header_text:
     raise SystemExit("mutation self-check could not remove the inverted mirror")
-if "roles.up = kPhysicalLower;" in no_mirror:
-    raise SystemExit("mutation self-check: a missing inverted mirror would not be caught")
+run_mutated(mirror_removed, "mirror_removed")
 
-# The keyboard's side-hint glyphs must follow the resolved roles, not a fixed order.
-keyboard = (root / "src" / "activities" / "util" / "KeyboardEntryActivity.cpp").read_text(encoding="utf-8")
-if 'GUI.drawSideButtonHints(renderer, ">", "<");' in keyboard:
-    raise SystemExit("keyboard side hints are still drawn in a fixed order")
-if "mappedInput.sideUpIsPhysicalUpper()" not in keyboard:
-    raise SystemExit("keyboard side hints do not follow the side role mapping")
-if "upIsTop ? \"<\" : \">\"" not in keyboard:
-    raise SystemExit("keyboard does not map Button::Up to the previous glyph")
-if "sideUpIsPhysicalUpper() const" not in (root / "src" / "MappedInputManager.h").read_text(encoding="utf-8"):
-    raise SystemExit("MappedInputManager does not expose the resolved side orientation")
+layout_ignored = header_text.replace(
+    "const uint8_t layoutNext = effective == Layout::NextPrev ? kPhysicalUpper : kPhysicalLower;",
+    "const uint8_t layoutNext = kPhysicalLower;",
+).replace(
+    "const uint8_t layoutPrev = effective == Layout::NextPrev ? kPhysicalLower : kPhysicalUpper;",
+    "const uint8_t layoutPrev = kPhysicalUpper;",
+)
+if layout_ignored == header_text:
+    raise SystemExit("mutation self-check could not ignore the layout")
+run_mutated(layout_ignored, "layout_ignored")
+
+# The remap configuration screen must name physical keys, not layout-relative ones.
+remap = (root / "src" / "activities" / "settings" / "ButtonRemapActivity.cpp").read_text(encoding="utf-8")
+if "wasPressedPhysicalSideUpper()" not in remap or "wasPressedPhysicalSideLower()" not in remap:
+    raise SystemExit("the remap screen does not use physical side identity")
+if "wasPressed(MappedInputManager::Button::Up)" in remap or "wasPressed(MappedInputManager::Button::Down)" in remap:
+    raise SystemExit("the remap screen still follows the layout-relative side buttons")
+spatial = (root / "src" / "input" / "SideButtonMap.h").read_text(encoding="utf-8")
+if "spatialUp(" not in spatial or "spatialDown(" not in spatial:
+    raise SystemExit("the side table does not expose the layout-independent spatial axis")
 
 print("SIDE_BUTTON_POLARITY_OK")

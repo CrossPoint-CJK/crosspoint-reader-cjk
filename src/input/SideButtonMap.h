@@ -41,31 +41,51 @@ constexpr bool isLandscapeCcw(const FrontButtonOrientation::Orientation orientat
   return orientation == FrontButtonOrientation::Orientation::LandscapeCounterClockwise;
 }
 
+// Spatial axis only (no sideButtonLayout): the physically upper key is "up", mirrored once when
+// the screen is upside down. Configuration screens that name a physical side key use this.
+constexpr uint8_t spatialUp(const bool followOrientation, const FrontButtonOrientation::Orientation orientation) {
+  if (!followOrientation || !isInverted(orientation)) return kPhysicalUpper;
+  return kPhysicalLower;
+}
+
+constexpr uint8_t spatialDown(const bool followOrientation, const FrontButtonOrientation::Orientation orientation) {
+  if (!followOrientation || !isInverted(orientation)) return kPhysicalLower;
+  return kPhysicalUpper;
+}
+
+constexpr uint8_t mirrorIfInverted(const bool followOrientation, const FrontButtonOrientation::Orientation orientation,
+                                   const uint8_t physical) {
+  if (!followOrientation || !isInverted(orientation)) return physical;
+  return physical == kPhysicalUpper ? kPhysicalLower : kPhysicalUpper;
+}
+
+// Layout (which physical key the user calls next) and orientation mirroring (which side of the
+// rotated screen is "down") are orthogonal, so the layout is resolved first and the mirror is
+// applied to that result. Both operations are swaps on a two-element set, so the composition is
+// order-independent; keeping the layout first makes the intent readable.
 constexpr SideRoles resolve(const Layout layout, const bool followOrientation,
                             const FrontButtonOrientation::Orientation orientation) {
+  const bool disabled = layout == Layout::Disabled;
+  // SIDE_BUTTONS_DISABLED only stops reader paging: menus stay navigable with the default pair.
+  const Layout effective = disabled ? Layout::PrevNext : layout;
+  const uint8_t layoutNext = effective == Layout::NextPrev ? kPhysicalUpper : kPhysicalLower;
+  const uint8_t layoutPrev = effective == Layout::NextPrev ? kPhysicalLower : kPhysicalUpper;
+
   SideRoles roles;
-  // Up/Down keep their physical meaning unless the screen itself is upside down.
-  if (followOrientation && isInverted(orientation)) {
-    roles.up = kPhysicalLower;
-    roles.down = kPhysicalUpper;
-  }
-  // Menus follow the same prev/next polarity as paging, but never become unnavigable.
-  const Layout menuLayout = layout == Layout::Disabled ? Layout::PrevNext : layout;
-  if (menuLayout == Layout::NextPrev) {
-    roles.up = roles.up == kPhysicalUpper ? kPhysicalLower : kPhysicalUpper;
-    roles.down = roles.down == kPhysicalUpper ? kPhysicalLower : kPhysicalUpper;
-  }
-  if (layout == Layout::Disabled) {
+  // Spatial axis (Up/Down): mirror the physical pair once when the screen is upside down.
+  roles.up = mirrorIfInverted(followOrientation, orientation, layoutPrev);
+  roles.down = mirrorIfInverted(followOrientation, orientation, layoutNext);
+  // Semantic paging: portrait inversion is handled by the mirror above and must not swap again;
+  // landscape counter-clockwise keeps its semantic previous/next swap.
+  if (disabled) {
     roles.previous = kNone;
     roles.next = kNone;
+  } else if (followOrientation && isLandscapeCcw(orientation)) {
+    roles.previous = layoutNext;
+    roles.next = layoutPrev;
   } else {
-    roles.previous = layout == Layout::PrevNext ? kPhysicalUpper : kPhysicalLower;
-    roles.next = layout == Layout::PrevNext ? kPhysicalLower : kPhysicalUpper;
-    if (followOrientation && isLandscapeCcw(orientation)) {
-      const uint8_t swap = roles.previous;
-      roles.previous = roles.next;
-      roles.next = swap;
-    }
+    roles.previous = layoutPrev;
+    roles.next = layoutNext;
   }
   return roles;
 }
