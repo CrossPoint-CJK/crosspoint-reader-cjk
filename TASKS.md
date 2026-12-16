@@ -905,3 +905,9 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - 串口注入新增 `PAGEBACK`/`PAGEFORWARD`（`src/main.cpp`），`run_side_button_polarity_test.py` 进 gate。
 - 真机验证：`NAVNEXT/NAVPREVIOUS` 高亮行 146→186→226→186（菜单方向正确）；`PAGEFORWARD`/`PAGEBACK` 每按一次 3 条 `[ERS]`、无 abort、无 PTX guard。
 - 仍待用户物理按键确认极性（文档证据，未经实测）。
+
+## 第四轮复审（reviewer `bpb506l1t8k9ww3j0vwktdzc`，对 master `6a2179dc`）
+
+- **阻断**：`ParsedText.cpp:875-878`（关闭断词时 `computeLineBreaks` 最终断行索引表 `push_back` 拒绝）只 `++tokenCapacityDrops_` 不置 `lineDropped_`；真实探针 `rejectBlock=8 refused=1 emittedWords=64 tokensLeft=192 lineDropped=0`。已派 dev-3。
+- **建议修**：`SideButtonMap.h:47-68` NextPrev+Inverted+follow 两次轴反转相消（顺序错：应先 layout 交换再镜像）；`ButtonRemapActivity.cpp:43-61,111-124` 提示指向反动作；`run_image_path_chain_test.py` / `run_side_button_polarity_test.py` 负对照只变异副本文本、未真跑变异源。已分派 dev-4 / dev-2。
+- **已确认无问题**：宽度表/DP-ans/断词 break 表三处 `lineDropped_` 与两处 layout 检查；T50 图像路径链（view/固定栈缓冲、无 std::string 拼接、失败置 `pageBuildFailed_` 且 XML 深度不变）；Disabled 只禁分页；物理极性 + `static_assert`；NavNext/Previous 无额外双重交换。
