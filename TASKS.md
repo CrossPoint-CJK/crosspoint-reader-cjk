@@ -826,3 +826,18 @@ Panic reason: abort() at PC 0x421ca417
 Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了仓库配置，导致 **85 个提交（2026-12-13 ~ 12-16）作者为 `lead <lead@local>`**，全部已推送到 `origin/master`。仓库 config 本身是正确的用户身份 `aber0724 <69146982+aBER0724@users.noreply.github.com>`。
 
 已停止显式覆盖；后续提交一律使用仓库配置的身份。已推送的 85 个是否重写作者（需 force-push）等待用户决定。
+
+## 页码/百分比冻结真机验证（2026-12-16）
+
+- `c1fce24c`（dev-3，cherry-pick 为 `8d1df786`）：删除"构建完成后换真值"，同一 spine 首次显示后恒定。
+- `32fb7bdd`（dev-3）：新增 `[PCT]` 日志；把**用户可见**的百分比分母统一到冻结值（菜单 `openReaderMenu` 与 `GO_TO_PERCENT` 初始值），内部实时值不动。
+- 真机 `[TOT]` 验证（`.pio/probe/freeze_verify.log`）：
+  ```
+  spine=256 building=1 estimated=15 real=2 shown=15
+  spine=256 building=1 estimated=7  real=1 shown=15
+  spine=256 building=1 estimated=6  real=1 shown=15   ← 恒定
+  spine=254/255/257 … shown 各自重置（切章正确）
+  ```
+- `[PCT]` 观察窗口内 `pct=94` 恒定。
+- 代价：冻结值可能不准（上例 shown=15 而 real=1~2），已向用户确认偏好。
+- 工具：截图解码方向逐屏不一致（面板 framebuffer 与 UI 旋转组合），结论一律以串口日志为准。
