@@ -11,6 +11,7 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <OomSafeNet.h>
 #include <ReaderRuntimePolicy.h>
 #include <SdCardFont.h>
 #include <esp_system.h>
@@ -1868,6 +1869,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     lastRenderedSpine = currentSpineIndex;
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft,
                    lock);
+    // The page (and its arena) is released here, so this is the first point where a reserve that
+    // the read could not take can be rebuilt before the next page turn starts without one.
+    OomSafeNet::rearmReservation();
     if (lock.isStale()) {
       return;
     }

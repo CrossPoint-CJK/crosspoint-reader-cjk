@@ -27,7 +27,7 @@ const void* acquire(Kind kind, uint32_t count, const void* src, std::size_t entr
 // not momentarily duplicated.
 // `owned` was allocated as an array of `entryBytes`-sized entries; `deleter` is how the pool
 // must free it again (it cannot assume uint8_t[]). Pass typedDelete<T>() for a typed array.
-const void* adopt(Kind kind, uint32_t count, void* owned, std::size_t entryBytes, void (*deleter)(void*) = nullptr);
+const void* adopt(Kind kind, uint32_t count, void* owned, std::size_t entryBytes, void (*deleter)(void*));
 
 template <typename T>
 void typedDelete(void* pointer) {

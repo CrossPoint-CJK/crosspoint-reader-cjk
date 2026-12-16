@@ -74,7 +74,7 @@ const void* adopt(const Kind kind, const uint32_t count, void* owned, const std:
   Slot* slot = findFree();
   if (slot == nullptr) return nullptr;  // caller keeps `owned`
   slot->bytes = static_cast<uint8_t*>(owned);
-  slot->deleter = deleter != nullptr ? deleter : [](void* p) { delete[] static_cast<uint8_t*>(p); };
+  slot->deleter = deleter;
   slot->count = count;
   slot->ref = 1;
   slot->kind = static_cast<uint8_t>(kind);

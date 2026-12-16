@@ -944,25 +944,31 @@ std::unique_ptr<Page> Section::loadPage(const int page) {
     return nullptr;
   }
   std::unique_ptr<Page> loaded;
+  bool validAttempt = false;
   {
     // The page being deserialized must survive any heap reclaim triggered by the allocations it
     // is making right now. Every servable page leaves through this one boundary.
     OomSafeNet::CriticalSection criticalSection;
     if (build_ && page < static_cast<int>(build_->lut.size())) {
+      validAttempt = true;
       loaded = loadPageDuringBuild(page);
     } else {
       // Not (yet) in the active build: serve from the file on disk -- a finalized section, or a
       // partial from a previous session whose pages the rebuild hasn't reached again.
       const int onDisk = partial_ ? partialPageCount_ : (build_ ? 0 : pageCount);
-      if (page < onDisk) loaded = loadPageAt(page);
+      if (page < onDisk) {
+        validAttempt = true;
+        loaded = loadPageAt(page);
+      }
     }
   }
   // Page boundary, outside the critical section: the reserve may have been spent saving this
   // page. rearmReservation() refuses while the depth is non-zero, so calling it above could
-  // never restore the reserve. A failed rearm is not a recovery: the next read retries here.
-  if (loaded) {
+  // never restore the reserve. A valid attempt that failed still freed its partial page, so the
+  // heap is recoverable here too; an out-of-range request is not a recovery point.
+  if (validAttempt) {
     OomSafeNet::rearmReservation();
-    if (firstLoad) {
+    if (loaded && firstLoad) {
       firstLoad = false;
       HeapTrace::mark("section-first-load");
     }

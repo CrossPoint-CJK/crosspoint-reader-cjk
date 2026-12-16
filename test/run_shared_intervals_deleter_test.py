@@ -24,6 +24,11 @@ if "slot->deleter(slot->bytes);" not in source_text:
     raise SystemExit("release does not call the stored deleter")
 if "delete[] slot->bytes;" in source_text:
     raise SystemExit("release still deletes the buffer as uint8_t[]")
-if "void (*deleter)(void*)" not in (root / "lib" / "EpdFont" / "SharedIntervals.h").read_text(encoding="utf-8"):
+header = (root / "lib" / "EpdFont" / "SharedIntervals.h").read_text(encoding="utf-8")
+if "void (*deleter)(void*)" not in header:
     raise SystemExit("adopt does not accept a typed deleter")
+if "void (*deleter)(void*) = nullptr" in header:
+    raise SystemExit("adopt still has a default deleter that can silently delete as uint8_t[]")
+if "slot->deleter = deleter;" not in source_text:
+    raise SystemExit("adopt does not store the caller's deleter verbatim")
 print("SHARED_INTERVALS_DELETER_OK")
