@@ -951,3 +951,10 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - **阻断（新）**：`run_image_path_chain_test.py:119-125` / `run_image_path_build_test.py:83-94` **原地改写真实生产源**再用 `finally` 恢复；SIGKILL 实测 rc=-9 且残留变体（`pageBuildFailed_` 被删）。
 - **建议修**：倒置键盘侧键提示仍反（`KeyboardEntryActivity.cpp:943-947` + 主题 + `GfxRenderer.cpp:438-458`）；`wasPressedPhysicalSideUpper/Lower` 实际经空间镜像、名不副实；X3 直立左键 `BTN_UP=4` 约定未迁移（左键变增加）；`docs/fork-features.md:78` 仍写 layout 控制菜单；多处测试仍为片段检查。
 - 已分派：dev-2（三条阻断 + 测试不再触碰生产源）、dev-4（输入侧四项 + 文档）、dev-3（日志标签）。
+
+## 第五轮三条图像阻断修复（2026-12-16，dev-2 `84b21675`）
+
+- ① 解码器初始化改 `makeUniqueNoThrow` + 判空 + 日志（`ImageDecoderFactory.cpp`），不再用普通 `new` 终止进程。
+- ② `kImagePathCap` 512 → **1024**，URI 缓冲扩为 `pathA/pathB`，`src` href 存 arena；alt 改为**软失败**（图坏/探测失败回退 alt，不再整节失败）。
+- ③ `run_image_path_chain_test.py` / `run_image_path_build_test.py` 改为临时副本/shadow include，**不再改写真实生产源**（已核实无 `write_text` 目标为生产文件）。
+- Lead 核实四点全部成立；`run_gate.py` 6/6。
