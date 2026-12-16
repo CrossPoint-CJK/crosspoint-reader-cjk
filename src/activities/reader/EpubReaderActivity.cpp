@@ -289,7 +289,7 @@ void EpubReaderActivity::onExit() {
   }
 }
 
-int EpubReaderActivity::displayTotalPages() {
+int EpubReaderActivity::displayTotalPages() const {
   if (!section) return cachedChapterTotalPageCount;
   const bool building = section->isBuilding();
   const int estimated = section->estimatedTotalPages();
@@ -2454,7 +2454,9 @@ void EpubReaderActivity::renderStatusBar() const {
   // "page X of Y" and the progress bar don't read off the small build watermark.
   // Display values are clamped so transient rebuild/OOM states cannot show negative counters.
   int currentPage = section ? section->currentPage + 1 : 0;
-  int pageCount = section ? static_cast<int>(section->estimatedTotalPages()) : 0;
+  // The footer must show the same frozen total as the menu, otherwise the denominator keeps
+  // growing while a chapter is still being built ("1/4" then "2/6").
+  int pageCount = section ? displayTotalPages() : 0;
   if (currentPage < 0) currentPage = 0;
   if (pageCount < 0) pageCount = 0;
   if (pageCount > 0 && currentPage > pageCount) currentPage = pageCount;
