@@ -94,3 +94,4 @@ run_image_decode_reason_test.py
 run_serial_open_command_test.py
 run_parsed_text_hyphenation_atomic_test.py
 run_home_menu_update_test.py
+run_jpeg_decode_fixture_test.py

@@ -62,6 +62,17 @@ for banned in ("JPEG_DECODER_APPROX_SIZE = 20 * 1024", "MIN_FREE_HEAP_FOR_JPEG")
     if banned in JPEG_C:
         failures.append(f"JpegToFramebufferConverter.cpp: the old estimate must be gone ({banned})")
 
+# Branch order: an absent extracted source is attempted through prepareSource and then logged
+# as reason=extract; a heap refusal is logged before the decoder is entered.
+extract_call = IMAGE_BLOCK.index("prepareSource(cancellation)")
+open_call = IMAGE_BLOCK.index('Storage.openFileForRead("IMG", imagePath, file)')
+extract_log = IMAGE_BLOCK.index('logSkip("extract", 0)')
+if not (extract_call < open_call < extract_log):
+    failures.append("ImageBlock.cpp: missing source must try prepareSource, then log reason=extract")
+heap_log = IMAGE_BLOCK.index('logSkip("heap", need)')
+if not (IMAGE_BLOCK.index("if (!heapAllowsDecode()) {") < heap_log < IMAGE_BLOCK.index(decode)):
+    failures.append("ImageBlock.cpp: the heap refusal must run before the decoder")
+
 if failures:
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
