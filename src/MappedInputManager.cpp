@@ -82,7 +82,7 @@ ASSERT_BUTTON_MATCH(NavPrevious);
 
 bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
   const ButtonMap::Context context{static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout),
-                                   SETTINGS.frontButtonFollowOrientation,
+                                   SETTINGS.frontButtonFollowOrientation != 0,
                                    toFrontButtonOrientation(currentOrientation()),
                                    SETTINGS.frontButtonBack,
                                    SETTINGS.frontButtonConfirm,
@@ -101,7 +101,7 @@ bool MappedInputManager::wasPressedBodySideLower() const { return gpio.wasPresse
 
 uint8_t MappedInputManager::sideUpPhysicalIndex() const {
   const ButtonMap::Context context{static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout),
-                                   SETTINGS.frontButtonFollowOrientation,
+                                   SETTINGS.frontButtonFollowOrientation != 0,
                                    toFrontButtonOrientation(currentOrientation()),
                                    SETTINGS.frontButtonBack,
                                    SETTINGS.frontButtonConfirm,

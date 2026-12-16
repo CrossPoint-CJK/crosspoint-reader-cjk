@@ -944,11 +944,13 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   // The themes draw the first glyph at the logical top slot, which is the physically upper side
   // key only in upright portrait; an inverted portrait framebuffer puts the physically lower key
-  // there. The glyphs describe the action: Button::Up moves a row up ("<"), Button::Down down (">").
+  // there. The glyphs are rotated with the text, so in the user's view ">" points up and "<"
+  // points down (measured from the built-in NotoSans bitmaps); each slot shows the arrow of the
+  // action its key performs (Button::Up moves a row up, Button::Down down).
   const uint8_t topSlotKey = renderer.getOrientation() == GfxRenderer::PortraitInverted ? SideButtonMap::kPhysicalLower
                                                                                         : SideButtonMap::kPhysicalUpper;
   const bool upIsTopSlot = mappedInput.sideUpPhysicalIndex() == topSlotKey;
-  GUI.drawSideButtonHints(renderer, upIsTopSlot ? "<" : ">", upIsTopSlot ? ">" : "<");
+  GUI.drawSideButtonHints(renderer, upIsTopSlot ? ">" : "<", upIsTopSlot ? "<" : ">");
 
   if (renderer.isDarkMode()) {
     renderer.displayBufferDarkRedrive();

@@ -6,8 +6,6 @@ ButtonMap extraction (commit 531a6566). The refactor must reproduce them exactly
 """
 
 import pathlib
-import shutil
-import subprocess
 
 UPPER, LOWER, NONE = 5, 4, 0xFF
 BUTTONS = ["Back", "Confirm", "Left", "Right", "Up", "Down", "Power", "PageBack", "PageForward", "NavNext",
@@ -87,9 +85,6 @@ def main() -> int:
     out += ["};", "", "constexpr int kGoldenRowCount = sizeof(kGoldenRows) / sizeof(kGoldenRows[0]);", ""]
     golden = root / "test" / "button_map" / "ButtonMapGolden.h"
     golden.write_text("\n".join(out), encoding="utf-8")
-    formatter = shutil.which("clang-format")
-    if formatter is not None:
-        subprocess.run([formatter, "-i", str(golden)], check=True)
     print(f"golden rows: {len(rows)}")
     return 0
 

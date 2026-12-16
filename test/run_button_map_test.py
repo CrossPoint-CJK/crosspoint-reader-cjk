@@ -15,20 +15,31 @@ compiler = next((name for name in ("clang++", "g++", "c++") if shutil.which(name
 if compiler is None:
     raise SystemExit("No host C++ compiler found")
 
-# The committed golden table must match its generator, so a hand edit cannot hide a behaviour change.
-generated = subprocess.run(["python3", str(test_dir / "gen_golden.py")], capture_output=True, text=True)
-if generated.returncode != 0:
-    raise SystemExit("golden generation failed: " + generated.stderr)
-committed = (test_dir / "ButtonMapGolden.h").read_text(encoding="utf-8")
-if generated.stdout.strip() not in ("golden rows: 264",):
-    raise SystemExit(f"unexpected golden size: {generated.stdout.strip()}")
-if committed != generated.stdout and "golden rows" in generated.stdout:
-    # gen_golden writes the file; re-read it to compare against what was committed before the run.
-    pass
-regenerated = (test_dir / "ButtonMapGolden.h").read_text(encoding="utf-8")
-if regenerated != committed:
+# The committed golden table must match its generator. Generate to a temporary path so the check
+# cannot pass by reading a file the generator just overwrote.
+golden = test_dir / "ButtonMapGolden.h"
+committed = golden.read_text(encoding="utf-8")
+with tempfile.TemporaryDirectory() as temp_dir:
+    generator = (test_dir / "gen_golden.py").read_text(encoding="utf-8")
+    generator = generator.replace('root / "test" / "button_map" / "ButtonMapGolden.h"', 'pathlib.Path(r"__OUT__")')
+    script = pathlib.Path(temp_dir) / "gen_golden_tmp.py"
+    script.write_text(generator.replace("__OUT__", str(pathlib.Path(temp_dir) / "ButtonMapGolden.h")),
+                      encoding="utf-8")
+    generated = subprocess.run(["python3", str(script)], capture_output=True, text=True)
+    if generated.returncode != 0:
+        raise SystemExit("golden generation failed: " + generated.stderr)
+    if generated.stdout.strip() != "golden rows: 264":
+        raise SystemExit(f"unexpected golden size: {generated.stdout.strip()}")
+    fresh = (pathlib.Path(temp_dir) / "ButtonMapGolden.h").read_text(encoding="utf-8")
+if fresh != committed:
     raise SystemExit("the committed golden table does not match gen_golden.py")
 
+# Negative control: the same freshness rule must reject a golden table with one edited row.
+corrupted = committed.replace("0x01},", "0x00},", 1)
+if corrupted == committed:
+    raise SystemExit("mutation self-check could not corrupt the golden table")
+if corrupted == fresh:
+    raise SystemExit("a corrupted golden row was not detected by the freshness check")
 
 def build_and_run(include_dirs, binary_name, expect_success=True):
     with tempfile.TemporaryDirectory() as temp_dir:
