@@ -52,6 +52,11 @@ static bool starveRefuse(const size_t size) {
   return false;
 }
 
+// Fixture-only: refuse the TextBlock allocation extractLine performs, so the real
+// extractLine returns false and the layout loop's failure signal can be exercised. No
+// production code is involved.
+static bool g_refuseTextBlockAllocation = false;
+
 static bool refuseThisBlock() {
   const bool refuse = g_refuseNextBlock || g_blockIndex == g_refuseAtBlock;
   if (g_refuseNextBlock) g_refuseNextBlock = false;
@@ -69,6 +74,10 @@ void* operator new(const size_t size) {
 }
 void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept {
+  if (g_refuseTextBlockAllocation && size == sizeof(TextBlock)) {
+    g_refuseTextBlockAllocation = false;
+    return nullptr;
+  }
   if (starveRefuse(size)) return nullptr;
   if (size == 512 && refuseThisBlock()) return nullptr;
   return std::malloc(size ? size : 1);
@@ -306,6 +315,23 @@ int main() {
     require(text.lineDropped(), "a refused hyphenated break table must report the layout as failed");
     require(g_lineWords.empty(), "a refused hyphenated break table must not produce a page");
     require(text.size() > 0, "a refused hyphenated break table must keep the tokens for a later pass");
+  }
+
+  // 713 coverage: let the real extractLine fail by refusing the TextBlock it allocates.
+  {
+    g_lineWords.clear();
+    g_refusedBlocks = 0;
+    ParsedText text(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/false);
+    for (int i = 0; i < 256; ++i) text.addWord(kLong, EpdFontFamily::REGULAR);
+    GfxRenderer renderer;
+    g_refuseTextBlockAllocation = true;
+    text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
+    g_refuseTextBlockAllocation = false;
+    std::printf("targeted-extractline refusedTextBlock=%d emittedWords=%zu tokensLeft=%zu lineDropped=%d\n",
+                g_refuseTextBlockAllocation ? 1 : 0, g_lineWords.size(), text.size(), text.lineDropped() ? 1 : 0);
+    require(text.lineDropped(), "a refused extractLine must report the layout as failed");
+    require(g_lineWords.empty(), "a refused extractLine must not produce a page");
+    require(text.size() > 0, "a refused extractLine must keep the tokens for a later pass");
   }
 
   if (failures != 0) {
