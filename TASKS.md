@@ -847,3 +847,10 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - `b21e3d43`（dev-4，cherry-pick `fedc9158`）：必须修 2（`Section::loadPage` 临界区只包加载、rearm 移到临界区外并在页边界重试、失败不算已恢复）+ 必须修 6（`freeStyleMiniData` 真实 reset `miniBitmapChunks` 并失效 `miniBitmapReady`，metadata-only 不再发布旧位图）。新增 `run_oom_rearm_boundary_test.py`、`run_sd_font_mini_bitmap_release_test.py`。
 - `93eda9d8`（dev-3，cherry-pick `e96d46f5`）：必须修 3（`Page` 析构先取 `residentBytes` 再析构元素，消除 UB；`pageBytesRegistered_` 使 add/remove 对称；`addPage()` 移到构造函数）+ 必须修 7（新增 `liveTotalPages()`，`launchKOReaderSync` 的 totalPages 改用它，冻结值只用于 footer/菜单/截图）。
 - 真机复测：`rev2` `abort=0`、**24/24**、中位 **1107ms**、`prewarm_fail 0`、`MinFree 10,604 / MaxAlloc_min 10,740`、`reclaim 0`、`PTX 0`；`rev1` 为离群轮（21/24、4762ms、MinFree 680）但同样无崩溃。
+
+## 首页多高亮修复 + 真机复测（2026-12-16，gate 6/6）
+
+- `fe574bff`（dev-2，cherry-pick `452ee497`）：首页菜单局部刷新改为**清除"上次渲染实际高亮的那一行"（记录值，不再用 `selector - recentBooks.size()` 重新推导）**；检测到索引漂移时**强制全刷**。新增 `run_home_menu_update_test.py`。
+  根因与我的判断一致：封面列表异步变化导致 `selector - recentBooks.size()` 映射位移，旧高亮行落在脏区之外 → 两行同时高亮。
+- 真机 `hm1`：`abort=0`、**24/24**、中位 **1107ms**、`prewarm_fail 0`、`MinFree 13,940 / MaxAlloc_min 15,348`、`reclaim 0`、`PTX 0`。
+- 插图真机验证不可行：当前设备 SD 只有 `/Books/余华作品全集(套装共13册)...epub`（纯文字），漫画及其它书均不存在（用户换过设备/卡）。已改为让 dev-2 用**主机合成 fixture** 验证解码路径（小图须成功、大图须干净占位）。
