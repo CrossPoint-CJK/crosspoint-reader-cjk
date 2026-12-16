@@ -885,3 +885,9 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - dev-2 又交了 `0c997a1c`（`nothrow page allocation and a heap-checked path read`），经比对与已合入的 `e10e58cc` 是**同一批改动的另一版实现**（`git diff e10e58cc 0c997a1c` 达 39 文件）。已核实 master 现状：`ImageBlock` 用固定 `char imagePath[kMaxPathLen]` + `readBoundedPath`（throwing `resize` 已消失）、`new Page()` 归零、`newPage()` 9 处。
 - 已要求 dev-2 **rebase 到最新 master，只交 master 真正缺的部分**（例如 `run_image_path_bounded_read_test.py` master 没有）；若已被覆盖则直接回报“无增量”，不为交东西而改代码。
 - 真机 `img1`：`abort=0`、无 panic、渲染 20/24、中位 **1125ms**、`MinFree 1228 / MaxAlloc_min 2036`。
+
+## B3 测试补全 + 无增量确认（2026-12-16，master，gate 6/6）
+
+- `629e182e`（dev-4）：B3——`PageImageArenaTest` 补两页共存 inventory 计数、失败/成功两条路径的析构计数（不双扣）、UBSan vptr 负对照。
+- dev-2 回报：master 已覆盖 `newPage` + 固定缓冲 `readBoundedPath` 及其测试，**无增量、未提交**（符合我“不为交东西而改代码”的要求）。
+- 已派 reviewer 做**第三轮复审**：重点是我手工解决的那 5 处冲突是否丢失 dev-3 语义、两套失败上报路径（`pageBuildFailed_`/`lineDropped_`）是否自洽、`liveTotalPages` 与冻结显示的交互、rearm 恢复点覆盖。
