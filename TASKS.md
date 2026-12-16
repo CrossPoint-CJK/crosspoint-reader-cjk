@@ -891,3 +891,9 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - `629e182e`（dev-4）：B3——`PageImageArenaTest` 补两页共存 inventory 计数、失败/成功两条路径的析构计数（不双扣）、UBSan vptr 负对照。
 - dev-2 回报：master 已覆盖 `newPage` + 固定缓冲 `readBoundedPath` 及其测试，**无增量、未提交**（符合我“不为交东西而改代码”的要求）。
 - 已派 reviewer 做**第三轮复审**：重点是我手工解决的那 5 处冲突是否丢失 dev-3 语义、两套失败上报路径（`pageBuildFailed_`/`lineDropped_`）是否自洽、`liveTotalPages` 与冻结显示的交互、rearm 恢复点覆盖。
+
+## T58 宽度/断行失败 + T50 图像路径链（2026-12-16，master `eb6c1e46`，gate 6/6）
+
+- T58（dev-3，`563eb512`+`94e6efe2`+`5ba23196`）：`calculateWordWidths` 宽度块被拒、`computeLineBreaks` 的 dp/ans 被拒、`computeHyphenatedLineBreaks` break 表被拒三处均置 `lineDropped_ = true`；`layoutAndExtractLines` 两处检查并提前 return；经 `pageBuildFailed_`→`parseStep PageLineOom`→`Section failBuild` 不写缓存。反证用**堆饿死**（非 test 后门）。
+  - **注意**：dev-3 首报的提交号 `94e6efe2` 只含测试，生产修复实际在 `563eb512`；已核实后补合。
+- T50（dev-2，`cfb88b38`）：图像路径构造改为**零堆分配**，探测失败置 `pageBuildFailed_`；新增 `test/run_image_path_chain_test.py`。
