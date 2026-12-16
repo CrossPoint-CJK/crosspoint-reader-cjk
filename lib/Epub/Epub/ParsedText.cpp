@@ -620,6 +620,13 @@ int ParsedText::resolveFirstLineIndent(const bool isFirstLine, const GfxRenderer
   if (ideographWidth > 0) return (ideographWidth + blockStyle.characterSpacing) * 2;
   return TextSpacing::scaleWordSpace(renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR), wordSpacingPercent) * 6;
 }
+namespace {
+template <typename T>
+size_t chunkBytes(const SmallChunkArray<T, 512>& array) {
+  return array.capacity() * sizeof(T);
+}
+}  // namespace
+
 // Consumes data to minimize memory usage
 void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fontId, const uint16_t viewportWidth,
                                        const std::function<void(std::unique_ptr<TextBlock>)>& processLine,
@@ -628,6 +635,24 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   if (wordOffsets.empty()) {
     return;
   }
+  // [LAY] telemetry: free/maxAlloc plus the per-object capacities that outlive this call.
+  const auto bytes = [](const auto& array) {
+    return array.capacity() * sizeof(typename std::decay_t<decltype(array)>::value_type);
+  };
+  const auto layLog = [this, &bytes](const char* stage) {
+    LOG_INF("LAY", "stage=%s free=%u maxAlloc=%u words=%u arena=%u off=%u len=%u sty=%u flg=%u scratch=%u", stage,
+            static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()),
+            static_cast<unsigned>(wordOffsets.size()), static_cast<unsigned>(wordArena.capacityBytes()),
+            static_cast<unsigned>(chunkBytes(wordOffsets)), static_cast<unsigned>(chunkBytes(wordLengths)),
+            static_cast<unsigned>(chunkBytes(wordStyles)),
+            static_cast<unsigned>(chunkBytes(wordContinues) + chunkBytes(wordNoSpaceBefore) +
+                                  chunkBytes(wordIsFocusSuffix)),
+            static_cast<unsigned>(chunkBytes(reorderedWordsScratch) + chunkBytes(reorderedStylesScratch) +
+                                  chunkBytes(reorderedWidthsScratch) + chunkBytes(reorderedContinuesScratch) +
+                                  chunkBytes(reorderedNoSpaceBeforeScratch) + chunkBytes(reorderedFocusSuffixScratch) +
+                                  chunkBytes(visualOrderScratch)));
+  };
+  layLog("enter");
   // Stamped here rather than at construction: the parser replaces blockStyle as CSS resolves.
   blockStyle.characterSpacing = characterSpacing;
   this->wordSpacingPercent = wordSpacingPercent;
@@ -675,6 +700,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
                                    static_cast<uint32_t>(size()), hyphenationEnabled, styleMask);
   }
 
+  layLog("after-sdfont-ready");
   const int pageWidth = viewportWidth;
   auto wordWidths = calculateWordWidths(renderer, fontId);
   if (wordWidths.size() == 0) return;  // no width block: leave the tokens for a later pass
@@ -687,6 +713,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   } else {
     lineBreakIndices = computeLineBreaks(renderer, fontId, pageWidth, wordWidths, wordContinues, wordNoSpaceBefore);
   }
+  layLog("after-linebreaks");
   if (lineBreakIndices.empty()) return;  // no break block admitted: keep the tokens for a later pass
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
 
@@ -695,11 +722,13 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
                 fontId);
   }
 
+  layLog("after-lines");
   // Remove consumed words so size() reflects only remaining words
   if (lineCount > 0) {
     const size_t consumed = lineBreakIndices[lineCount - 1];
     eraseFront(consumed);
   }
+  layLog("exit");
 }
 
 WordWidths ParsedText::calculateWordWidths(const GfxRenderer& renderer, const int fontId) {
@@ -754,6 +783,9 @@ LineBreaks ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int 
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return LineBreaks{};
   }
+  LOG_INF("LAY", "stage=dp-tables words=%u dp=%u ans=%u free=%u maxAlloc=%u", static_cast<unsigned>(totalWordCount),
+          static_cast<unsigned>(dp.capacity() * sizeof(int)), static_cast<unsigned>(ans.capacity() * sizeof(size_t)),
+          static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
 
   // Base Case
   dp[totalWordCount - 1] = 0;
