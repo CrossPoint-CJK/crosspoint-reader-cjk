@@ -2,35 +2,47 @@
 
 // The page footer used to show a number that grew while the chapter was still being built
 // ("1/4" then "2/6"), because it read the byte-ratio estimate on every render. This keeps
-// one number per section for the whole reading session: the estimate taken on first use,
-// replaced once - and only once - by the exact count when the build finishes.
+// one number per section for the whole reading session.
+//
+// Two details matter and both were wrong in the first version:
+//   * "already frozen" is a flag, not `value > 0` - an early estimate of 0 must still count
+//     as frozen, or every render re-freezes;
+//   * the shown value is monotonic - a section can finish and then start an extension
+//     build, and falling back to a fresh estimate would shrink the number again.
 class DisplayPageTotal {
  public:
-  // `estimated` is the smoothed estimate (only used while building); `realCount` is the
-  // exact page count, valid once the build is complete.
+  // `estimated` is the smoothed estimate (used while building); `realCount` is the exact
+  // page count, authoritative once the build is complete.
   int resolve(const bool building, const int spineIndex, const int estimated, const int realCount) {
-    if (!building) {
-      // The exact count is authoritative and does not change any more.
+    if (spine_ != spineIndex) {
       spine_ = spineIndex;
-      frozen_ = -1;
-      return realCount;
+      shown_ = 0;
+      frozen_ = false;
     }
-    if (spine_ != spineIndex || frozen_ <= 0) {
-      spine_ = spineIndex;
-      frozen_ = estimated;
+    if (!frozen_) {
+      // First value for this section: the estimate while building, the exact count once
+      // the build is done.
+      shown_ = building ? estimated : realCount;
+      frozen_ = true;
+    } else if (!building && realCount > shown_) {
+      // The exact count may raise the number once; nothing may lower it afterwards.
+      shown_ = realCount;
     }
-    return frozen_;
+    return shown_;
   }
 
-  // Called when the reader is re-entered or the section is rebuilt.
+  // Called when the reader is re-entered (a new session starts from a clean display).
   void reset() {
     spine_ = -1;
-    frozen_ = -1;
+    shown_ = 0;
+    frozen_ = false;
   }
 
-  int frozenForTest() const { return frozen_; }
+  bool frozen() const { return frozen_; }
+  int shown() const { return shown_; }
 
  private:
   int spine_ = -1;
-  int frozen_ = -1;
+  int shown_ = 0;
+  bool frozen_ = false;
 };

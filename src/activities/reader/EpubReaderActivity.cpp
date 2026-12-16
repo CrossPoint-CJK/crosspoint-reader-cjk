@@ -291,8 +291,16 @@ void EpubReaderActivity::onExit() {
 
 int EpubReaderActivity::displayTotalPages() {
   if (!section) return cachedChapterTotalPageCount;
-  return displayPageTotal_.resolve(section->isBuilding(), currentSpineIndex, section->estimatedTotalPages(),
-                                   static_cast<int>(section->pageCount));
+  const bool building = section->isBuilding();
+  const int estimated = section->estimatedTotalPages();
+  const int real = static_cast<int>(section->pageCount);
+  const int shown = displayPageTotal_.resolve(building, currentSpineIndex, estimated, real);
+#ifdef ENABLE_SERIAL_LOG
+  // Proof for the device log that the shown total is constant across page turns.
+  LOG_INF("TOT", "spine=%d building=%d estimated=%d real=%d shown=%d", currentSpineIndex, building ? 1 : 0, estimated,
+          real, shown);
+#endif
+  return shown;
 }
 
 void EpubReaderActivity::openReaderMenu() {
