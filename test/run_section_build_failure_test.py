@@ -49,6 +49,14 @@ def check_contracts() -> list[str]:
         failures.append("ChapterHtmlSlimParser.cpp: a dropped line must report PageLineOom")
     if "ParseErrorReason::PageLineOom" not in section:
         failures.append("Section.cpp: PageLineOom must map to a fail site")
+    # The layout layer must report a refused line too, not only the page layer.
+    parsed = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp").read_text(encoding="utf-8")
+    if "bool ParsedText::extractLine(" not in parsed:
+        failures.append("ParsedText.cpp: extractLine must report whether it produced the line")
+    if "lineDropped_ = true;" not in parsed:
+        failures.append("ParsedText.cpp: a refused line must set lineDropped_")
+    if "currentTextBlock->lineDropped()" not in parser and "currentTextBlock->lineDropped()" not in parser.replace("self->", ""):
+        failures.append("ChapterHtmlSlimParser.cpp: the layout drop must set pageBuildFailed_")
     # A chapter switch must not fail because a build is already running: keep it and
     # report Started. The tmp .bin open is retried after removing a stale file.
     if "build already active for spine" not in section or "return StartBuildResult::Started;" not in section:

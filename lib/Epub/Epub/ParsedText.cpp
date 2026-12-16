@@ -695,12 +695,24 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   if (lineBreakIndices.empty()) return;  // no break block admitted: keep the tokens for a later pass
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
 
+  bool allLinesProduced = true;
   for (size_t i = 0; i < lineCount; ++i) {
-    extractLine(i, pageWidth, wordWidths, wordContinues, wordNoSpaceBefore, lineBreakIndices, processLine, renderer,
-                fontId);
+    if (!extractLine(i, pageWidth, wordWidths, wordContinues, wordNoSpaceBefore, lineBreakIndices, processLine,
+                     renderer, fontId)) {
+      // The line was not produced. Stop here, keep the tokens for a later pass and report
+      // the failure so the caller fails the page instead of committing one that silently
+      // lost text.
+      lineDropped_ = true;
+      allLinesProduced = false;
+      break;
+    }
   }
 
   layLog("after-lines");
+  if (!allLinesProduced) {
+    LOG_ERR("PTX", "Line extraction refused; leaving tokens for a later pass");
+    return;
+  }
   // Remove consumed words so size() reflects only remaining words
   if (lineCount > 0) {
     const size_t consumed = lineBreakIndices[lineCount - 1];
@@ -1084,7 +1096,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   return true;
 }
 
-void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const WordWidths& wordWidths,
+bool ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const WordWidths& wordWidths,
                              const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec,
                              const LineBreaks& lineBreakIndices,
                              const std::function<void(std::unique_ptr<TextBlock>)>& processLine,
@@ -1102,7 +1114,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     ++tokenCapacityDrops_;
     LOG_ERR("PTX", "Line scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-    return;
+    return false;
   }
   // Line-local byte pool for text that does not live in the arena (soft-hyphen-stripped
   // and focus-merged words). It must outlive processLine, so it lives in this scope, and
@@ -1126,7 +1138,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
         ++tokenCapacityDrops_;
         LOG_ERR("PTX", "Line text scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-        return;
+        return false;
       }
       size_t length = 0;
       for (size_t j = 0; j < word.size();) {
@@ -1212,7 +1224,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     ++tokenCapacityDrops_;
     LOG_ERR("PTX", "Line xpos scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-    return;
+    return false;
   }
 
   if (willReorder) {
@@ -1233,7 +1245,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
       ++tokenCapacityDrops_;
       LOG_ERR("PTX", "Reorder scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(reorderCount),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-      return;
+      return false;
     }
 
     bool scratchOk = true;
@@ -1267,7 +1279,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
       ++tokenCapacityDrops_;
       LOG_ERR("PTX", "Reorder scratch push refused: words=%u maxAlloc=%u", static_cast<unsigned>(reorderCount),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-      return;
+      return false;
     }
 
     int reorderedWordWidthSum = 0;
@@ -1478,14 +1490,14 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     if (block == nullptr) {
       ++tokenCapacityDrops_;
       LOG_ERR("PTX", "Dropping line: TextBlock allocation failed");
-      return;
+      return false;
     }
     if (!block->valid()) {
       LOG_ERR("PTX", "Dropping line: TextBlock arena allocation failed");
-      return;
+      return false;
     }
     processLine(std::move(block));
-    return;
+    return true;
   }
 
   // Slow path: merge focus suffix tokens back into their preceding word entry so each
@@ -1505,7 +1517,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     ++tokenCapacityDrops_;
     LOG_ERR("PTX", "Focus output scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-    return;
+    return false;
   }
 
   bool outOk = true;
@@ -1520,7 +1532,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
         ++tokenCapacityDrops_;
         LOG_ERR("PTX", "Line text scratch refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-        return;
+        return false;
       }
       memcpy(dest, prefix.data(), prefix.size());
       memcpy(dest + prefix.size(), suffix.data(), suffix.size());
@@ -1551,7 +1563,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     ++tokenCapacityDrops_;
     LOG_ERR("PTX", "Focus output push refused: words=%u maxAlloc=%u", static_cast<unsigned>(lineWordCount),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-    return;
+    return false;
   }
 
   auto block = std::unique_ptr<TextBlock>(
@@ -1559,11 +1571,12 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   if (block == nullptr) {
     ++tokenCapacityDrops_;
     LOG_ERR("PTX", "Dropping line: TextBlock allocation failed");
-    return;
+    return false;
   }
   if (!block->valid()) {
     LOG_ERR("PTX", "Dropping line: TextBlock arena allocation failed");
-    return;
+    return false;
   }
   processLine(std::move(block));
+  return true;
 }

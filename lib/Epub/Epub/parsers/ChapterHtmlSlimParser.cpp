@@ -1233,10 +1233,15 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
     const uint16_t effectiveWidth = (horizontalInset < self->viewportWidth)
                                         ? static_cast<uint16_t>(self->viewportWidth - horizontalInset)
                                         : self->viewportWidth;
+    self->currentTextBlock->clearLineDropped();
     self->currentTextBlock->layoutAndExtractLines(
         self->renderer, self->fontId, effectiveWidth,
         [self](std::unique_ptr<TextBlock> textBlock) { self->addLineToPage(std::move(textBlock)); }, false,
         self->characterSpacing, self->wordSpacingPercent);
+    if (self->currentTextBlock->lineDropped()) {
+      self->pageBuildFailed_ = true;
+      LOG_ERR("EHP", "Layout dropped a line; failing the section build");
+    }
   }
 }
 
@@ -1618,10 +1623,16 @@ void ChapterHtmlSlimParser::makePages() {
   const uint16_t effectiveWidth =
       (horizontalInset < viewportWidth) ? static_cast<uint16_t>(viewportWidth - horizontalInset) : viewportWidth;
 
+  currentTextBlock->clearLineDropped();
   currentTextBlock->layoutAndExtractLines(
       renderer, fontId, effectiveWidth,
       [this](std::unique_ptr<TextBlock> textBlock) { addLineToPage(std::move(textBlock)); }, true, characterSpacing,
       wordSpacingPercent);
+  if (currentTextBlock->lineDropped()) {
+    // The layout layer refused a line: the page would be missing text, so fail the build.
+    pageBuildFailed_ = true;
+    LOG_ERR("EHP", "Layout dropped a line; failing the section build");
+  }
 
   // Fallback: transfer any remaining pending footnotes to current page.
   // Normally addLineToPage handles this via word-index tracking, but this catches

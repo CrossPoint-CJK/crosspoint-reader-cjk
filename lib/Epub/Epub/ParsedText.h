@@ -68,6 +68,7 @@ class ParsedText {
   std::string_view wordView(size_t index) const { return wordArena.view(wordOffsets[index], wordLengths[index]); }
   // Words dropped because the block-chained arena could not obtain another block.
   uint32_t wordArenaDrops_ = 0;
+  bool lineDropped_ = false;
   static const char* wordAt(void* ctx, uint32_t index);
   // Refuses (and records once) a growth the largest free block cannot satisfy.
   bool reserveTokens(size_t requiredSize);
@@ -82,7 +83,8 @@ class ParsedText {
                                          const TokenFlags& continuesVec, const TokenFlags& noSpaceBeforeVec);
   bool hyphenateWordAtIndex(size_t wordIndex, int availableWidth, const GfxRenderer& renderer, int fontId,
                             WordWidths& wordWidths, bool allowFallbackBreaks);
-  void extractLine(size_t breakIndex, int pageWidth, const WordWidths& wordWidths, const TokenFlags& continuesVec,
+  // Returns false when the line could not be produced (scratch/TextBlock refused).
+  bool extractLine(size_t breakIndex, int pageWidth, const WordWidths& wordWidths, const TokenFlags& continuesVec,
                    const TokenFlags& noSpaceBeforeVec, const LineBreaks& lineBreakIndices,
                    const std::function<void(std::unique_ptr<TextBlock>)>& processLine, const GfxRenderer& renderer,
                    int fontId);
@@ -111,6 +113,10 @@ class ParsedText {
   size_t arenaSize() const { return wordArena.totalBytes(); }
   // Tokens dropped because a growth request could not be admitted (diagnostics).
   uint32_t tokenCapacityDrops() const { return tokenCapacityDrops_; }
+  // True when the last layout pass could not produce a line: the page would be missing
+  // text, so the caller must fail the build instead of committing it.
+  bool lineDropped() const { return lineDropped_; }
+  void clearLineDropped() { lineDropped_ = false; }
   bool isEmpty() const { return wordOffsets.empty(); }
   void layoutAndExtractLines(const GfxRenderer& renderer, int fontId, uint16_t viewportWidth,
                              const std::function<void(std::unique_ptr<TextBlock>)>& processLine,

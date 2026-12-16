@@ -40,7 +40,7 @@ PARSED = (ROOT / "lib" / "Epub" / "Epub" / "ParsedText.cpp").read_text(encoding=
 
 def hyphenate_body() -> str:
     start = PARSED.index("bool ParsedText::hyphenateWordAtIndex")
-    end = PARSED.index("void ParsedText::extractLine", start)
+    end = PARSED.index("bool ParsedText::extractLine", start)
     return PARSED[start:end]
 
 
