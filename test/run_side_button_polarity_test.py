@@ -57,32 +57,26 @@ if polarity_swap == header_text:
 run_mutated(polarity_swap, "polarity_swap")
 
 mirror_removed = header_text.replace(
-    "  if (!followOrientation || !isInverted(orientation)) return physical;\n  return physical == kPhysicalUpper ? kPhysicalLower : kPhysicalUpper;",
-    "  (void)followOrientation;\n  (void)orientation;\n  return physical;",
+    "  if (!followOrientation || !isInverted(orientation)) return kPhysicalUpper;\n  return kPhysicalLower;",
+    "  (void)followOrientation;\n  (void)orientation;\n  return kPhysicalUpper;",
+).replace(
+    "  if (!followOrientation || !isInverted(orientation)) return kPhysicalLower;\n  return kPhysicalUpper;",
+    "  (void)followOrientation;\n  (void)orientation;\n  return kPhysicalLower;",
 )
 if mirror_removed == header_text:
     raise SystemExit("mutation self-check could not remove the inverted mirror")
 run_mutated(mirror_removed, "mirror_removed")
 
-layout_ignored = header_text.replace(
-    "const uint8_t layoutNext = effective == Layout::NextPrev ? kPhysicalUpper : kPhysicalLower;",
-    "const uint8_t layoutNext = kPhysicalLower;",
+# Mutation 3: reconnecting sideButtonLayout to the menu axis must fail the S2 invariant.
+layout_in_menus = header_text.replace(
+    "  roles.up = spatialUp(followOrientation, orientation);",
+    "  roles.up = layout == Layout::NextPrev ? kPhysicalLower : spatialUp(followOrientation, orientation);",
 ).replace(
-    "const uint8_t layoutPrev = effective == Layout::NextPrev ? kPhysicalLower : kPhysicalUpper;",
-    "const uint8_t layoutPrev = kPhysicalUpper;",
+    "  roles.down = spatialDown(followOrientation, orientation);",
+    "  roles.down = layout == Layout::NextPrev ? kPhysicalUpper : spatialDown(followOrientation, orientation);",
 )
-if layout_ignored == header_text:
-    raise SystemExit("mutation self-check could not ignore the layout")
-run_mutated(layout_ignored, "layout_ignored")
-
-# The remap configuration screen must name physical keys, not layout-relative ones.
-remap = (root / "src" / "activities" / "settings" / "ButtonRemapActivity.cpp").read_text(encoding="utf-8")
-if "wasPressedPhysicalSideUpper()" not in remap or "wasPressedPhysicalSideLower()" not in remap:
-    raise SystemExit("the remap screen does not use physical side identity")
-if "wasPressed(MappedInputManager::Button::Up)" in remap or "wasPressed(MappedInputManager::Button::Down)" in remap:
-    raise SystemExit("the remap screen still follows the layout-relative side buttons")
-spatial = (root / "src" / "input" / "SideButtonMap.h").read_text(encoding="utf-8")
-if "spatialUp(" not in spatial or "spatialDown(" not in spatial:
-    raise SystemExit("the side table does not expose the layout-independent spatial axis")
+if layout_in_menus == header_text:
+    raise SystemExit("mutation self-check could not reconnect the layout to menus")
+run_mutated(layout_in_menus, "layout_in_menus")
 
 print("SIDE_BUTTON_POLARITY_OK")

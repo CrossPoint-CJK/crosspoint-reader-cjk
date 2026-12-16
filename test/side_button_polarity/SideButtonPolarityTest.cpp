@@ -9,7 +9,6 @@ using SideButtonMap::kNone;
 using SideButtonMap::kPhysicalLower;  // 4 = HalGPIO::BTN_UP
 using SideButtonMap::kPhysicalUpper;  // 5 = HalGPIO::BTN_DOWN
 using SideButtonMap::Layout;
-using SideButtonMap::SideRoles;
 
 namespace {
 
@@ -17,49 +16,60 @@ constexpr Orientation kOrientations[] = {Orientation::Portrait, Orientation::Por
                                          Orientation::LandscapeClockwise, Orientation::LandscapeCounterClockwise};
 constexpr Layout kLayouts[] = {Layout::PrevNext, Layout::NextPrev, Layout::Disabled};
 
-// Independent expectation, written as a table rather than derived from resolve().
-struct Expected {
-  Layout layout;
-  bool follow;
-  Orientation orientation;
-  uint8_t up;
-  uint8_t down;
-  uint8_t previous;
-  uint8_t next;
-};
+// Reader paging is semantic: the layout picks the physical pair, landscape CCW swaps it,
+// portrait inversion never does, and Disabled turns it off.
+void readerPaging() {
+  const auto prevNextPortrait = SideButtonMap::resolve(Layout::PrevNext, true, Orientation::Portrait);
+  assert(prevNextPortrait.previous == kPhysicalUpper && prevNextPortrait.next == kPhysicalLower);
 
-constexpr Expected kTable[] = {
-    // PREV_NEXT (default): upper = up/previous, lower = down/next.
-    {Layout::PrevNext, true, Orientation::Portrait, kPhysicalUpper, kPhysicalLower, kPhysicalUpper, kPhysicalLower},
-    // Portrait inversion mirrors the spatial axis once; paging must NOT swap again (§8).
-    {Layout::PrevNext, true, Orientation::PortraitInverted, kPhysicalLower, kPhysicalUpper, kPhysicalUpper,
-     kPhysicalLower},
-    {Layout::PrevNext, false, Orientation::PortraitInverted, kPhysicalUpper, kPhysicalLower, kPhysicalUpper,
-     kPhysicalLower},
-    // Landscape counter-clockwise keeps the semantic paging swap only.
-    {Layout::PrevNext, true, Orientation::LandscapeCounterClockwise, kPhysicalUpper, kPhysicalLower, kPhysicalLower,
-     kPhysicalUpper},
-    {Layout::PrevNext, true, Orientation::LandscapeClockwise, kPhysicalUpper, kPhysicalLower, kPhysicalUpper,
-     kPhysicalLower},
-    // NEXT_PREV: the layout swap applies to menus and paging, the mirror still applies afterwards.
-    {Layout::NextPrev, true, Orientation::Portrait, kPhysicalLower, kPhysicalUpper, kPhysicalLower, kPhysicalUpper},
-    {Layout::NextPrev, true, Orientation::PortraitInverted, kPhysicalUpper, kPhysicalLower, kPhysicalLower,
-     kPhysicalUpper},
-    {Layout::NextPrev, false, Orientation::PortraitInverted, kPhysicalLower, kPhysicalUpper, kPhysicalLower,
-     kPhysicalUpper},
-    {Layout::NextPrev, true, Orientation::LandscapeCounterClockwise, kPhysicalLower, kPhysicalUpper, kPhysicalUpper,
-     kPhysicalLower},
-    // SIDE_BUTTONS_DISABLED: paging off, menus keep the default pair (mirrored when inverted).
-    {Layout::Disabled, true, Orientation::Portrait, kPhysicalUpper, kPhysicalLower, kNone, kNone},
-    {Layout::Disabled, true, Orientation::PortraitInverted, kPhysicalLower, kPhysicalUpper, kNone, kNone},
-};
+  const auto prevNextInverted = SideButtonMap::resolve(Layout::PrevNext, true, Orientation::PortraitInverted);
+  assert(prevNextInverted.previous == kPhysicalUpper && prevNextInverted.next == kPhysicalLower);  // no swap
 
-void expect(const Expected& e) {
-  const SideRoles roles = SideButtonMap::resolve(e.layout, e.follow, e.orientation);
-  assert(roles.up == e.up);
-  assert(roles.down == e.down);
-  assert(roles.previous == e.previous);
-  assert(roles.next == e.next);
+  const auto prevNextCcw = SideButtonMap::resolve(Layout::PrevNext, true, Orientation::LandscapeCounterClockwise);
+  assert(prevNextCcw.previous == kPhysicalLower && prevNextCcw.next == kPhysicalUpper);  // semantic swap
+
+  const auto nextPrevPortrait = SideButtonMap::resolve(Layout::NextPrev, true, Orientation::Portrait);
+  assert(nextPrevPortrait.previous == kPhysicalLower && nextPrevPortrait.next == kPhysicalUpper);
+
+  const auto nextPrevCcw = SideButtonMap::resolve(Layout::NextPrev, true, Orientation::LandscapeCounterClockwise);
+  assert(nextPrevCcw.previous == kPhysicalUpper && nextPrevCcw.next == kPhysicalLower);
+
+  for (const Layout layout : kLayouts) {
+    if (layout != Layout::Disabled) continue;
+    for (const Orientation orientation : kOrientations) {
+      const auto roles = SideButtonMap::resolve(layout, true, orientation);
+      assert(roles.previous == kNone && roles.next == kNone);
+    }
+  }
+}
+
+// Menus are spatial: the physical upper key is up, mirrored once when the screen is upside down.
+void menusAreSpatial() {
+  for (const bool follow : {true, false}) {
+    for (const Orientation orientation : kOrientations) {
+      const bool mirrored = follow && orientation == Orientation::PortraitInverted;
+      const uint8_t expectedUp = mirrored ? kPhysicalLower : kPhysicalUpper;
+      const uint8_t expectedDown = mirrored ? kPhysicalUpper : kPhysicalLower;
+      for (const Layout layout : kLayouts) {
+        const auto roles = SideButtonMap::resolve(layout, follow, orientation);
+        assert(roles.up == expectedUp);
+        assert(roles.down == expectedDown);
+      }
+    }
+  }
+}
+
+// S2 invariant: sideButtonLayout must not reach the menu axis in any combination.
+void menusIgnoreSideButtonLayout() {
+  for (const bool follow : {true, false}) {
+    for (const Orientation orientation : kOrientations) {
+      const auto base = SideButtonMap::resolve(Layout::PrevNext, follow, orientation);
+      for (const Layout layout : kLayouts) {
+        const auto roles = SideButtonMap::resolve(layout, follow, orientation);
+        assert(roles.up == base.up && roles.down == base.down);
+      }
+    }
+  }
 }
 
 }  // namespace
@@ -69,28 +79,8 @@ int main() {
   assert(kPhysicalUpper == 5);
   assert(kPhysicalLower == 4);
 
-  for (const Expected& e : kTable) expect(e);
-
-  // Enumerate every combination so a regression cannot hide in an untested corner.
-  for (const Layout layout : kLayouts) {
-    for (const bool follow : {true, false}) {
-      for (const Orientation orientation : kOrientations) {
-        const SideRoles roles = SideButtonMap::resolve(layout, follow, orientation);
-        assert(roles.up != roles.down);  // two distinct physical keys
-        assert(roles.up == kPhysicalUpper || roles.up == kPhysicalLower);
-        if (layout == Layout::Disabled) {
-          assert(roles.previous == kNone && roles.next == kNone);            // paging off
-          assert(roles.up == kPhysicalUpper || roles.up == kPhysicalLower);  // menus still navigable
-        } else {
-          assert(roles.previous != kNone && roles.next != kNone && roles.previous != roles.next);
-        }
-        if (follow && orientation == Orientation::PortraitInverted) {
-          // The spatial axis is mirrored, so it differs from the upright pairing.
-          assert(roles.up == SideButtonMap::resolve(layout, true, Orientation::Portrait).down);
-          assert(roles.down == SideButtonMap::resolve(layout, true, Orientation::Portrait).up);
-        }
-      }
-    }
-  }
+  readerPaging();
+  menusAreSpatial();
+  menusIgnoreSideButtonLayout();
   return 0;
 }

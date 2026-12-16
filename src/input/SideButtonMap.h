@@ -59,28 +59,28 @@ constexpr uint8_t mirrorIfInverted(const bool followOrientation, const FrontButt
   return physical == kPhysicalUpper ? kPhysicalLower : kPhysicalUpper;
 }
 
-// Layout (which physical key the user calls next) and orientation mirroring (which side of the
-// rotated screen is "down") are orthogonal, so the layout is resolved first and the mirror is
-// applied to that result. Both operations are swaps on a two-element set, so the composition is
-// order-independent; keeping the layout first makes the intent readable.
+// Two orthogonal concerns, resolved separately:
+//   * Paging (previous/next) is semantic: sideButtonLayout decides which physical key it is,
+//     Landscape CCW keeps its swap, portrait inversion never swaps it.
+//   * Menus (up/down) are spatial: the physically upper key is up, mirrored once when the screen
+//     is upside down. sideButtonLayout does not apply here — mixing the reader's paging polarity
+//     into the geometric axis is what made "the key at the bottom of the screen" move up.
 constexpr SideRoles resolve(const Layout layout, const bool followOrientation,
                             const FrontButtonOrientation::Orientation orientation) {
-  const bool disabled = layout == Layout::Disabled;
-  // SIDE_BUTTONS_DISABLED only stops reader paging: menus stay navigable with the default pair.
-  const Layout effective = disabled ? Layout::PrevNext : layout;
-  const uint8_t layoutNext = effective == Layout::NextPrev ? kPhysicalUpper : kPhysicalLower;
-  const uint8_t layoutPrev = effective == Layout::NextPrev ? kPhysicalLower : kPhysicalUpper;
-
   SideRoles roles;
-  // Spatial axis (Up/Down): mirror the physical pair once when the screen is upside down.
-  roles.up = mirrorIfInverted(followOrientation, orientation, layoutPrev);
-  roles.down = mirrorIfInverted(followOrientation, orientation, layoutNext);
-  // Semantic paging: portrait inversion is handled by the mirror above and must not swap again;
-  // landscape counter-clockwise keeps its semantic previous/next swap.
-  if (disabled) {
+  // Menus: spatial axis only.
+  roles.up = spatialUp(followOrientation, orientation);
+  roles.down = spatialDown(followOrientation, orientation);
+
+  // Paging: semantic axis. SIDE_BUTTONS_DISABLED stops paging only; menus above stay usable.
+  if (layout == Layout::Disabled) {
     roles.previous = kNone;
     roles.next = kNone;
-  } else if (followOrientation && isLandscapeCcw(orientation)) {
+    return roles;
+  }
+  const uint8_t layoutPrev = layout == Layout::NextPrev ? kPhysicalLower : kPhysicalUpper;
+  const uint8_t layoutNext = layout == Layout::NextPrev ? kPhysicalUpper : kPhysicalLower;
+  if (followOrientation && isLandscapeCcw(orientation)) {
     roles.previous = layoutNext;
     roles.next = layoutPrev;
   } else {
