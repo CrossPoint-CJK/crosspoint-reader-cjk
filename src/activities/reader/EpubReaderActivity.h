@@ -95,10 +95,12 @@ class EpubReaderActivity final : public Activity {
 
   // Footnote support
   SmallChunkArray<FootnoteEntry, 512> currentPageFootnotes;
-  // One displayed chapter total per section per session (see DisplayPageTotal).
-  DisplayPageTotal displayPageTotal_;
+  // One displayed chapter total per section per session (see DisplayPageTotal). Mutable
+  // because the status bar renders from a const method and must report the same frozen
+  // number the menu does.
+  mutable DisplayPageTotal displayPageTotal_;
 
-  int displayTotalPages();
+  int displayTotalPages() const;
   struct SavedPosition {
     int spineIndex;
     int pageNumber;
