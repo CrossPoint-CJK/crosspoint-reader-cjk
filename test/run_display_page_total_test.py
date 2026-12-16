@@ -45,7 +45,25 @@ def main() -> int:
         run = subprocess.run([str(binary)], cwd=ROOT, text=True, capture_output=True)
         sys.stdout.write(run.stdout)
         sys.stderr.write(run.stderr)
-        return run.returncode
+        if run.returncode != 0:
+            return run.returncode
+
+    # Contract: the user-visible percentages must divide by the frozen total, not by the
+    # live estimate, or the menu's "n/m" and its percentage would disagree and drift.
+    activity = (ROOT / "src" / "activities" / "reader" / "EpubReaderActivity.cpp").read_text(encoding="utf-8")
+    if "float bookProgress = 0.0f;\n  // Same denominator as the \"n/m\" shown next to it" not in activity:
+        raise SystemExit("the reader menu percentage must use the frozen denominator")
+    if 'LOG_INF("PCT", "spine=%d page=%d shownTotal=%d pct=%d"' not in activity:
+        raise SystemExit("the status bar must log its percentage with the frozen total")
+    # The internal real-time consumers must keep the live estimate.
+    if "const int activeTotalPages = section ? section->estimatedTotalPages() : 0;" not in activity:
+        raise SystemExit("KOReader sync must keep the live estimate")
+    if "CrossPointPosition EpubReaderActivity::getCurrentPosition() const {" not in activity or \
+            "const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;" not in activity:
+        raise SystemExit("position persistence must keep the live estimate")
+
+    print("DISPLAY_PAGE_TOTAL_OK")
+    return 0
 
 
 if __name__ == "__main__":

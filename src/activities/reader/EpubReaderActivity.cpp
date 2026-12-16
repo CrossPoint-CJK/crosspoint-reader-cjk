@@ -308,9 +308,10 @@ void EpubReaderActivity::openReaderMenu() {
   const int currentPage = section ? section->currentPage + 1 : 0;
   const int totalPages = section ? displayTotalPages() : 0;
   float bookProgress = 0.0f;
-  if (epub->getBookSize() > 0 && section && section->estimatedTotalPages() > 0) {
-    const float chapterProgress =
-        static_cast<float>(section->currentPage) / static_cast<float>(section->estimatedTotalPages());
+  // Same denominator as the "n/m" shown next to it: the frozen total. Using the live
+  // estimate here made the percentage move while the page count stayed put.
+  if (epub->getBookSize() > 0 && section && totalPages > 0) {
+    const float chapterProgress = static_cast<float>(currentPage) / static_cast<float>(totalPages);
     bookProgress = epub->calculateProgress(currentSpineIndex, chapterProgress) * 100.0f;
   }
   const int bookProgressPercent = clampPercent(static_cast<int>(bookProgress + 0.5f));
@@ -1078,8 +1079,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     }
     case EpubReaderMenuActivity::MenuAction::GO_TO_PERCENT: {
       float bookProgress = 0.0f;
-      if (epub && epub->getBookSize() > 0 && section && section->pageCount > 0) {
-        const float chapterProgress = static_cast<float>(section->currentPage) / static_cast<float>(section->pageCount);
+      const int shownTotal = displayTotalPages();
+      if (epub && epub->getBookSize() > 0 && section && shownTotal > 0) {
+        const float chapterProgress = static_cast<float>(section->currentPage + 1) / static_cast<float>(shownTotal);
         bookProgress = epub->calculateProgress(currentSpineIndex, chapterProgress) * 100.0f;
       }
       const int initialPercent = clampPercent(static_cast<int>(bookProgress + 0.5f));
@@ -2464,6 +2466,11 @@ void EpubReaderActivity::renderStatusBar() const {
   const float sectionChapterProg =
       (pageCount > 0) ? (static_cast<float>(currentPage) / static_cast<float>(pageCount)) : 0;
   const float bookProgress = epub->calculateProgress(currentSpineIndex, sectionChapterProg) * 100;
+#ifdef ENABLE_SERIAL_LOG
+  // Proof for the device log that the percentage shares the frozen denominator.
+  LOG_INF("PCT", "spine=%d page=%d shownTotal=%d pct=%d", currentSpineIndex, currentPage, pageCount,
+          clampPercent(static_cast<int>(bookProgress + 0.5f)));
+#endif
 
   std::string title;
 
