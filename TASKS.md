@@ -805,3 +805,18 @@ Panic reason: abort() at PC 0x421ca417
 
 - `6e112949`（dev-3）：新增 header-only `DisplayPageTotal`——`resolve()` 首次冻结估算值；构建完成后返回真值并清冻结；spine 变化或 `reset()` 重新冻结。`EpubReaderActivity` 持有实例，用于 `openReaderMenu` 与页脚两处显示，`onEnter` 重置。未改 `estimatedTotalPages`、KOReader 同步与 `getCurrentPosition`。
 - 真机：`tot2` `abort=0`、24/24、中位 1012ms、`prewarm_fail 0`、`MinFree 164 / MaxAlloc_min 6900`；`tot1` 为离群轮（12/24、reclaim 4880）但同样无崩溃。
+
+## 章节页码总数真正固定（2026-12-15，master，gate 6/6）
+
+前一版（`6e112949`/`14c59d0c`）只改了菜单与 `displayTotalPages()`，但**页脚并不走那条路**：`renderStatusBar()` 里 `int pageCount = section->estimatedTotalPages()` 直接用了实时估算 —— 所以用户看到的数字仍在变。
+
+- 本轮（lead 直接修）：`renderStatusBar()` 改用 `displayTotalPages()`；`displayPageTotal_` 改 `mutable`、`displayTotalPages()` 改 `const`（状态栏从 const 方法渲染）。
+- 真机 `[TOT]` 日志证据（连续翻页，spine 253）：
+  ```
+  estimated=40 real=1  shown=40
+  estimated=50 real=3  shown=40
+  estimated=63 real=5  shown=40
+  estimated=68 real=6  shown=40
+  estimated=98 real=3  shown=40
+  ```
+  `estimated` 从 40 涨到 98、`real` 从 1 涨到 6，**`shown` 恒为 40**。
