@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <utility>
 
 #include "Epub/converters/DirectPixelWriter.h"
 #include "Epub/converters/ImageDecoderFactory.h"
@@ -20,8 +21,8 @@
 // - uint16_t height
 // - uint8_t pixels[...] - 2 bits per pixel, packed (4 pixels per byte), row-major order
 
-ImageBlock::ImageBlock(const std::string& imagePath, const std::string& srcPath, int16_t width, int16_t height)
-    : imagePath(imagePath), srcPath(srcPath), width(width), height(height) {}
+ImageBlock::ImageBlock(std::string imagePath, std::string srcPath, int16_t width, int16_t height)
+    : imagePath(std::move(imagePath)), srcPath(std::move(srcPath)), width(width), height(height) {}
 
 void* ImageBlock::extractCtx = nullptr;
 ImageBlock::ExtractFn ImageBlock::extractFn = nullptr;
@@ -521,6 +522,11 @@ bool ImageBlock::serialize(HalFile& file) {
 }
 
 ImageBlock* ImageBlock::constructIn(void* storage) { return new (storage) ImageBlock(); }
+
+ImageBlock* ImageBlock::constructIn(void* storage, std::string imagePath, std::string srcPath, const int16_t width,
+                                    const int16_t height) {
+  return new (storage) ImageBlock(std::move(imagePath), std::move(srcPath), width, height);
+}
 
 bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block) {
   // serialization::readString/readPod return void, so a truncated page would resize the

@@ -86,20 +86,16 @@ class PageLine final : public PageElement {
 
 // New PageImage class
 class PageImage final : public PageElement {
-  // Build path owns the block through a shared_ptr; the deserialization path places the
-  // ImageBlock in the page arena instead, so loading an image page costs no per-image heap
-  // object and no shared_ptr control block (request=128 maxAlloc=76 aborted there).
-  std::shared_ptr<ImageBlock> ownedBlock;
+  // The block always lives in the page arena (build and deserialize paths), so the element
+  // owns no heap object and no shared_ptr control block (request=128 maxAlloc=76 aborted
+  // on the control block).
   ImageBlock* block = nullptr;
-  bool blockInArena = false;
 
  public:
-  PageImage(std::shared_ptr<ImageBlock> block, const int16_t xPos, const int16_t yPos)
-      : PageElement(xPos, yPos), ownedBlock(std::move(block)), block(ownedBlock.get()) {}
   PageImage(ImageBlock* arenaBlock, const int16_t xPos, const int16_t yPos)
-      : PageElement(xPos, yPos), block(arenaBlock), blockInArena(true) {}
+      : PageElement(xPos, yPos), block(arenaBlock) {}
   ~PageImage() override {
-    if (blockInArena && block != nullptr) const_cast<ImageBlock*>(block)->~ImageBlock();
+    if (block != nullptr) const_cast<ImageBlock*>(block)->~ImageBlock();
   }
   bool render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset,
               const PageRenderCancellation* cancellation = nullptr) override;

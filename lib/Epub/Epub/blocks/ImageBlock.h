@@ -10,7 +10,7 @@
 
 class ImageBlock final : public Block {
  public:
-  ImageBlock(const std::string& imagePath, const std::string& srcPath, int16_t width, int16_t height);
+  ImageBlock(std::string imagePath, std::string srcPath, int16_t width, int16_t height);
   ~ImageBlock() override = default;
 
   const std::string& getImagePath() const { return imagePath; }
@@ -51,6 +51,10 @@ class ImageBlock final : public Block {
   // Arena path: constructs an empty block in caller-provided storage and fills it from the
   // file, so a page load needs no heap object and no shared_ptr control block per image.
   static ImageBlock* constructIn(void* storage);
+  // Build path: the block also lives in the page arena; the path strings are moved in so
+  // construction never allocates and cannot throw under -fno-exceptions.
+  static ImageBlock* constructIn(void* storage, std::string imagePath, std::string srcPath, int16_t width,
+                                 int16_t height);
   static bool deserializeInto(FsFile& file, ImageBlock& block);
   // Heap bytes this block holds: the object plus the path strings it owns.
   size_t residentBytes() const { return sizeof(*this) + imagePath.capacity() + srcPath.capacity(); }

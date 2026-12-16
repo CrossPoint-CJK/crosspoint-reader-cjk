@@ -91,3 +91,5 @@ run_cover_pipeline_heap_test.py
 run_parsed_text_addword_alloc_test.py
 run_display_page_total_test.py
 run_image_decode_reason_test.py
+run_serial_open_command_test.py
+run_parsed_text_hyphenation_atomic_test.py

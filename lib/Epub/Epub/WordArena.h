@@ -39,6 +39,11 @@ class WordArena {
   // use this to refuse a split before appending its first half.
   bool canAppend(size_t bytes) const;
 
+  // Takes the space for `bytes` characters plus a terminator without writing, so the appends
+  // that follow cannot fail. Callers reserve both halves of a split before mutating any token
+  // column, and a refused reservation leaves the word whole.
+  bool reserve(size_t bytes);
+
   // Resolves a stored offset back to the bytes that were appended there.
   std::string_view view(uint32_t offset, size_t length) const;
 

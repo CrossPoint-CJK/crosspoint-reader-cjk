@@ -741,6 +741,19 @@ void loop() {
           logSerial.printf("READ_FAIL:%s\n", path.c_str());
         }
         logSerial.flush();
+      } else if (cmd.startsWith("OPEN:")) {
+        // Test-only: open an absolute epub path through the same entry the home screen and
+        // file browser use, so a remote test can reach the reader (and its embedded images)
+        // without button navigation. Never compiled into shipping firmware.
+        String path = cmd.substring(5);
+        path.trim();
+        if (path.isEmpty() || !Storage.exists(path.c_str())) {
+          logSerial.printf("OPEN_FAIL:%s\n", path.c_str());
+        } else {
+          activityManager.goToReader(std::string(path.c_str()));
+          logSerial.printf("OPEN_OK:%s\n", path.c_str());
+        }
+        logSerial.flush();
       } else {
         handleSerialTestInputCommand(cmd);
 #endif

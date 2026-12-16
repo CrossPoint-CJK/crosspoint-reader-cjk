@@ -757,21 +757,35 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 // Apply top margin from container block
                 self->currentPageNextY += imageMarginTop;
 
-                // Create ImageBlock and add to page
-                // nothrow: make_shared uses bare new, which aborts on OOM under
-                // -fno-exceptions; images arrive mid-parse when the heap is at its
-                // most loaded, so this must fail soft into the null-check below.
-                auto imageBlock = std::shared_ptr<ImageBlock>(
-                    new (std::nothrow) ImageBlock(cachedImagePath, resolvedPath, displayWidth, displayHeight));
-                if (!imageBlock) {
-                  LOG_ERR("EHP", "Failed to create ImageBlock");
+                // Create ImageBlock in the page arena and add to page. The block is a single
+                // arena object with no shared_ptr control block, and the path strings are moved
+                // in, so a low heap turns this into the null check below instead of a throwing
+                // allocation (a 300 B path copy or a control block would terminate).
+                void* blockMemory = self->currentPage->elementArena.take(sizeof(ImageBlock), alignof(ImageBlock));
+                if (blockMemory == nullptr) {
+                  LOG_ERR("EHP", "OOM: ImageBlock arena free=%u max=%u",
+                          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
                   return;
                 }
+                ImageBlock* imageBlock = ImageBlock::constructIn(blockMemory, std::move(cachedImagePath),
+                                                                 std::move(resolvedPath), displayWidth, displayHeight);
                 int xPos = (self->viewportWidth - displayWidth) / 2;
-                // Constructed straight in the page arena: a shared-ownership wrapper
-                // only added a control-block allocation per image.
-                if (self->currentPage->emplaceElement<PageImage>(imageBlock, xPos, self->currentPageNextY) == nullptr) {
+                // PageImage is placed in the same arena by hand, not through emplaceElement:
+                // on a failed element push emplaceElement destroys the PageImage (and with it
+                // this ImageBlock), so the caller must not destroy it a second time.
+                void* imageMemory = self->currentPage->elementArena.take(sizeof(PageImage), alignof(PageImage));
+                if (imageMemory == nullptr) {
+                  imageBlock->~ImageBlock();
                   LOG_ERR("EHP", "OOM: PageImage arena free=%u max=%u",
+                          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+                  return;
+                }
+                auto* pageImage = new (imageMemory) PageImage(imageBlock, xPos, self->currentPageNextY);
+                if (!self->currentPage->elements.push_back(pageImage)) {
+                  pageImage->~PageImage();
+                  LOG_ERR("EHP", "OOM: page element list free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
                   return;

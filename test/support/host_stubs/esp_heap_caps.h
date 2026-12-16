@@ -46,5 +46,13 @@ inline size_t heap_caps_get_minimum_free_size(int) { return 1u << 20; }
 
 // Raw block allocation used by the chunked word arena; the host build maps it to malloc
 // so the arena's block-chain behaviour is exercised without the ESP-IDF heap.
-inline void* heap_caps_malloc(size_t size, int) { return std::malloc(size ? size : 1); }
+inline bool& hostHeapMallocRefused() {
+  static bool value = false;
+  return value;
+}
+
+inline void* heap_caps_malloc(size_t size, int) {
+  if (hostHeapMallocRefused()) return nullptr;
+  return std::malloc(size ? size : 1);
+}
 inline void heap_caps_free(void* pointer) { std::free(pointer); }

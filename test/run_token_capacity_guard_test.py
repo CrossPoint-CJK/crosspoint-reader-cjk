@@ -80,7 +80,10 @@ for needle in (
     "TokenCapacityGuard::bytesFor(newCapacity)",
     "TokenCapacityGuard::canGrow(newCapacity, maxBlock)",
     "tokenCapacityExhausted_ = true",
-    "bool ParsedText::heapAllowsGrowth(const size_t bytes)",
+    # The hyphenation split reserves its width block and both arena halves before the first
+    # column mutation, so a refusal cannot leave the token columns at different lengths.
+    "if (!wordWidths.reserve(wordWidths.size() + 1)) {",
+    "if (!wordArena.reserve(prefix.size() + remainder.size() + 2)) {",
     "size_t cjkCharacterBreakByteOffsets(const std::string_view text, uint16_t* offsets, const size_t capacity)",
     "if (!ensureTokenCapacity(breakCount + 1)) return;",
     # pushWord, hyphenation and addWord must grow the token arrays through the same gate,

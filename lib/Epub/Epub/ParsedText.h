@@ -70,11 +70,9 @@ class ParsedText {
   uint32_t wordArenaDrops_ = 0;
   static const char* wordAt(void* ctx, uint32_t index);
   // Refuses (and records once) a growth the largest free block cannot satisfy.
-  bool heapAllowsGrowth(size_t bytes);
+  bool reserveTokens(size_t requiredSize);
   void pushWord(std::string_view word, EpdFontFamily::Style style, bool continues, bool noSpaceBefore = false,
                 bool isFocusSuffix = false);
-  bool reserveTokens(size_t requiredSize);
-  void replaceWord(size_t index, std::string_view word);
   void eraseFront(size_t count);
 
   int resolveFirstLineIndent(bool isFirstLine, const GfxRenderer& renderer, int fontId) const;

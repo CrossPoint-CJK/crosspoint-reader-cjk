@@ -103,6 +103,14 @@ bool WordArena::canAppend(const size_t bytes) const {
   return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= kBlockBytes + 64;
 }
 
+bool WordArena::reserve(const size_t bytes) {
+  const size_t needed = bytes + 1;  // characters plus the NUL
+  if (needed > kBlockBytes) return false;
+  if (current_ != nullptr && current_->used + needed <= kBlockBytes) return true;
+  if (blockCount_ >= kMaxBlocks) return false;
+  return addBlock();
+}
+
 std::string_view WordArena::view(const uint32_t offset, const size_t length) const {
   const size_t blockIndex = offset >> kBlockShift;
   const size_t within = offset & 0xFFFFu;

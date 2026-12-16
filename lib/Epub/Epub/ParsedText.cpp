@@ -275,18 +275,6 @@ bool isWordCharacter(uint32_t cp) {
 
 }  // namespace
 
-bool ParsedText::heapAllowsGrowth(const size_t bytes) {
-  if (TokenCapacityGuard::canAllocate(bytes, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT))) return true;
-  if (!tokenCapacityExhausted_) {
-    tokenCapacityExhausted_ = true;
-    LOG_ERR("PTX", "Heap growth refused: need=%u maxAlloc=%u free=%u tokens=%u", static_cast<unsigned>(bytes),
-            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
-            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), static_cast<unsigned>(size()));
-  }
-  ++tokenCapacityDrops_;
-  return false;
-}
-
 const char* ParsedText::wordAt(void* ctx, const uint32_t index) {
   // Each word stays NUL-terminated inside its block, so the view's data pointer is a
   // valid C string without ever building a flat buffer.
@@ -358,16 +346,6 @@ void ParsedText::pushWord(const std::string_view word, const EpdFontFamily::Styl
   if (!(offsetsOk && lengthsOk && stylesOk && continuesOk && noSpaceOk && focusOk)) {
     ++tokenCapacityDrops_;  // capacity was admitted; a failure here is a broken invariant
   }
-}
-
-void ParsedText::replaceWord(const size_t index, const std::string_view word) {
-  uint32_t offset = 0;
-  if (!wordArena.append(word, offset)) {
-    ++wordArenaDrops_;
-    return;
-  }
-  wordOffsets[index] = offset;
-  wordLengths[index] = static_cast<uint16_t>(word.size());
 }
 
 void ParsedText::eraseFront(const size_t count) {
@@ -1032,26 +1010,14 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
     }
   }
 
-  // Every growth this split performs (arena, six token vectors, width vector) has to be
-  // admitted before the first mutation, or a refused allocation aborts the firmware
-  // halfway through the split. Refusing leaves the word unsplit: it stays on the page
-  // intact, which is the safe degradation.
+  // Every growth this split performs (one width slot, the six token columns, both arena
+  // halves) is reserved before the first mutation, so the inserts below cannot fail and a
+  // refusal leaves the word whole instead of half-written across columns.
+  if (!wordWidths.reserve(wordWidths.size() + 1)) {
+    ++tokenCapacityDrops_;
+    return false;
+  }
   if (!reserveTokens(size() + 1)) return false;
-  // One more width only needs a block when the current one is full; admit that block
-  // before any mutation so a refusal leaves the word unsplit.
-  constexpr size_t kWidthBlockBytes = SmallChunkArray<uint16_t, 512>::kElementsPerBlock * sizeof(uint16_t);
-  if (!wordWidths.canAppendOne() && !heapAllowsGrowth(kWidthBlockBytes)) {
-    ++tokenCapacityDrops_;
-    return false;
-  }
-
-  // Both halves must fit before the first is appended: a half-applied split would drop the
-  // remainder of the word from the page instead of leaving it intact.
-  const size_t splitChars = word.size() + (chosenNeedsHyphen ? 1u : 0u);
-  if (!wordArena.canAppend(splitChars + 1)) {  // both halves plus their two terminators
-    ++tokenCapacityDrops_;
-    return false;
-  }
 
   // Split the word at the selected breakpoint and append a hyphen if required. The prefix
   // goes through a stack buffer so the split does not allocate a std::string per attempt.
@@ -1066,27 +1032,34 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   if (chosenNeedsHyphen) {
     prefixBuf[prefixLength++] = '-';
   }
-  replaceWord(wordIndex, std::string_view(prefixBuf, prefixLength));
-
-  // Insert the remainder word (with matching style and continuation flag) directly after the prefix.
+  const std::string_view prefix(prefixBuf, prefixLength);
   const std::string_view remainder = word.substr(chosenOffset);
-  uint32_t remainderOffset = 0;
-  if (!wordArena.append(remainder, remainderOffset)) {
+
+  // Both halves plus their terminators, admitted in one reservation so neither append can
+  // fail after the other half already landed.
+  if (!wordArena.reserve(prefix.size() + remainder.size() + 2)) {
     ++wordArenaDrops_;
     return false;
   }
-  // Capacity was admitted above, so every insert below fits into existing blocks; the
-  // results are still checked together so a broken invariant is counted, not ignored.
+  uint32_t prefixOffset = 0;
+  uint32_t remainderOffset = 0;
+  if (!wordArena.append(prefix, prefixOffset) || !wordArena.append(remainder, remainderOffset)) {
+    ++wordArenaDrops_;
+    return false;
+  }
+
+  // Storage is in place: update every column with no further allocation possible.
+  wordOffsets[wordIndex] = prefixOffset;
+  wordLengths[wordIndex] = static_cast<uint16_t>(prefix.size());
   const bool offsetsInsOk = wordOffsets.insert(wordIndex + 1, remainderOffset);
   const bool lengthsInsOk = wordLengths.insert(wordIndex + 1, static_cast<uint16_t>(remainder.size()));
   const bool stylesInsOk = wordStyles.insert(wordIndex + 1, style);
   // The hyphen remainder is not a focus suffix - it starts fresh on the next line.
   const bool focusInsOk = wordIsFocusSuffix.insert(wordIndex + 1, false);
-  if (!(offsetsInsOk && lengthsInsOk && stylesInsOk && focusInsOk)) {
-    ++tokenCapacityDrops_;
-    return false;
-  }
-
+  wordWidths[wordIndex] = static_cast<uint16_t>(chosenWidth);
+  const uint16_t remainderWidth =
+      measureWordWidth(renderer, fontId, remainder, style, blockStyle.characterSpacing, wordSpacingPercent);
+  const bool widthInsOk = wordWidths.insert(wordIndex + 1, remainderWidth);
   // Continuation flag handling after splitting a word into prefix + remainder.
   //
   // The prefix keeps the original word's continuation flag so that no-break-space groups
@@ -1101,26 +1074,12 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
   // After splitting "Quadratkilometer" at "Quadrat-" / "kilometer":
   //   [0] "200"         continues=false
   //   [1] " "           continues=true
-  //   [2] "Quadrat-"    continues=true   (KEPT 鈥?still attached to the no-break group)
-  //   [3] "kilometer"   continues=false  (NEW 鈥?starts fresh on the next line)
-  //
-  // This lets the backtracking loop keep the entire prefix group ("200 Quadrat-") on one
-  // line, while "kilometer" moves to the next line.
-  // wordContinues[wordIndex] is intentionally left unchanged 鈥?the prefix keeps its original attachment.
-  // The width slot goes first: if the block for it cannot be taken, the word stays whole
-  // and none of the token vectors below have been touched yet.
-  const uint16_t remainderWidth =
-      measureWordWidth(renderer, fontId, remainder, style, blockStyle.characterSpacing, wordSpacingPercent);
-  if (!wordWidths.insert(wordIndex + 1, remainderWidth)) {
-    ++tokenCapacityDrops_;
-    return false;
-  }
-  wordWidths[wordIndex] = static_cast<uint16_t>(chosenWidth);
+  //   [2] "Quadrat-"    continues=true   (KEPT, still attached to the no-break group)
+  //   [3] "kilometer"   continues=false  (NEW, starts fresh on the next line)
   const bool continuesInsOk = wordContinues.insert(wordIndex + 1, false);
   const bool noSpaceInsOk = wordNoSpaceBefore.insert(wordIndex + 1, false);
-  if (!(continuesInsOk && noSpaceInsOk)) {
-    ++tokenCapacityDrops_;
-    return false;
+  if (!(offsetsInsOk && lengthsInsOk && stylesInsOk && focusInsOk && widthInsOk && continuesInsOk && noSpaceInsOk)) {
+    ++tokenCapacityDrops_;  // capacity was reserved; a failure here is a broken invariant
   }
   return true;
 }
