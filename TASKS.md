@@ -974,3 +974,10 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - **阻断 2-5（图像）**：长 `id` 仍 throwing（`pendingAnchorId` owning string + `new ParsedText` + 懒提取两处 `char*` 隐式构造）；**真实 OOM 与坏图未分开**（OOM 走 alt/skip 后仍正常提交缓存，正常图片可长期缺失）；1024 边界越界（`appendPath` 允许正好 1024、`normalisePathTo` 失败不更新长度仍写终止符）；`ImageBlock.cpp:575-594` 的 `srcLen + 1` 回绕。
 - **建议修**：golden 新鲜度检查**读的是已被改写的文件**（改一行仍 rc=0）；`uint8_t` 设置直接初始化 `bool` 触发 `-Wnarrowing`；alt 上限 1015 B；`docs/fork-features.md:79` 措辞条件不符。
 - 已分派：dev-4（键盘字形 + golden 新鲜度 + narrowing + 文档）、dev-2（四条图像阻断 + alt 边界）。
+
+## 第六轮输入侧修复（2026-12-16，dev-4 `f99af611`）
+
+- 键盘箭头按 reviewer 的**位图证据**反转：上槽键做什么动作就画对应箭头（`>` 指向↑、`<` 指向↓），槽位顺序保留；相对原代码只有 `Inverted + follow 关` 一例真正变化。
+- golden 新鲜度改为**生成到临时路径再逐字节比** + 损坏行负对照；golden 加 `.clang-format DisableFormat` 保持稳定。**Lead 独立验证：改 golden 一行 → rc=1**（此前该检查永不失败）。
+- `uint8_t` 设置显式转 `bool`；`docs/fork-features.md` 补 “with following enabled” 条件。
+- `run_gate.py` 6/6（86 suites）。
