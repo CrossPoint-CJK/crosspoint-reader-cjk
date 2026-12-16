@@ -681,6 +681,10 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   layLog("after-sdfont-ready");
   const int pageWidth = viewportWidth;
   auto wordWidths = calculateWordWidths(renderer, fontId);
+  if (lineDropped_) {
+    LOG_ERR("PTX", "Word widths incomplete; leaving tokens for a later pass");
+    return;
+  }
   if (wordWidths.size() == 0) return;  // no width block: leave the tokens for a later pass
 
   LineBreaks lineBreakIndices;
@@ -692,6 +696,10 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     lineBreakIndices = computeLineBreaks(renderer, fontId, pageWidth, wordWidths, wordContinues, wordNoSpaceBefore);
   }
   layLog("after-linebreaks");
+  if (lineDropped_) {
+    LOG_ERR("PTX", "Line break table incomplete; leaving tokens for a later pass");
+    return;
+  }
   if (lineBreakIndices.empty()) return;  // no break block admitted: keep the tokens for a later pass
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
 
@@ -732,6 +740,9 @@ WordWidths ParsedText::calculateWordWidths(const GfxRenderer& renderer, const in
               static_cast<unsigned>(SmallChunkArray<uint16_t, 512>::kElementsPerBlock * sizeof(uint16_t)),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), static_cast<unsigned>(i),
               static_cast<unsigned>(size()));
+      // A short width table would lay out only the measured prefix and silently drop the
+      // rest of the paragraph, so report the failure to the caller instead.
+      lineDropped_ = true;
       break;
     }
     wordWidths[i] =
@@ -771,6 +782,7 @@ LineBreaks ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int 
     ++tokenCapacityDrops_;
     LOG_ERR("PTX", "Line break table refused: words=%u maxAlloc=%u", static_cast<unsigned>(totalWordCount),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    lineDropped_ = true;  // an empty break table must not be treated as "nothing to lay out"
     return LineBreaks{};
   }
   LOG_INF("LAY", "stage=dp-tables words=%u dp=%u ans=%u free=%u maxAlloc=%u", static_cast<unsigned>(totalWordCount),
@@ -945,6 +957,7 @@ LineBreaks ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& renderer, 
       ++tokenCapacityDrops_;
       LOG_ERR("PTX", "Line break block refused: words=%u maxAlloc=%u", static_cast<unsigned>(wordWidths.size()),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      lineDropped_ = true;  // a truncated break table would commit a page missing lines
       break;
     }
     isFirstLine = false;

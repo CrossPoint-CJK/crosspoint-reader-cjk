@@ -55,6 +55,15 @@ def check_contracts() -> list[str]:
         failures.append("ParsedText.cpp: extractLine must report whether it produced the line")
     if "lineDropped_ = true;" not in parsed:
         failures.append("ParsedText.cpp: a refused line must set lineDropped_")
+    # Width/line-break table refusals must set the same failure signal as extractLine.
+    for needle, why in (
+        ("Word widths incomplete; leaving tokens for a later pass", "width table"),
+        ("Line break table incomplete; leaving tokens for a later pass", "line break table"),
+    ):
+        if needle not in parsed:
+            failures.append(f"ParsedText.cpp: a refused {why} must bail out of layout")
+    if parsed.count("lineDropped_ = true;") < 4:
+        failures.append("ParsedText.cpp: every refused layout table must set lineDropped_")
     if "currentTextBlock->lineDropped()" not in parser and "currentTextBlock->lineDropped()" not in parser.replace("self->", ""):
         failures.append("ChapterHtmlSlimParser.cpp: the layout drop must set pageBuildFailed_")
     # A chapter switch must not fail because a build is already running: keep it and
