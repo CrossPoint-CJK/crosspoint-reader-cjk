@@ -30,6 +30,14 @@ class HomeActivity final : public Activity {
   bool fullRedrawRequired = true;
   // Selector index from the last completed render; used to detect menu-only moves.
   int lastRenderedSelectorIndex = -1;
+  // Menu row the last completed render actually highlighted, plus the layout it was drawn
+  // with. Recorded rather than re-derived so a recentBooks size change between renders
+  // cannot leave the previously filled row outside the dirty window (see HomeMenuUpdate.h).
+  int lastRenderedMenuIndex = -1;
+  bool lastRenderedCoverSelected = false;
+  int lastRenderedRecentCount = 0;
+  bool lastRenderedContinueInMenu = false;
+  int lastRenderedMenuItemCount = 0;
   bool backPressSeen = false;
   uint8_t* coverBuffer = nullptr;  // HomeActivity's own buffer for cover image
   size_t coverBufferSize = 0;      // Bytes allocated to coverBuffer
@@ -85,9 +93,6 @@ class HomeActivity final : public Activity {
   // True when this selector index paints selection chrome on the recent-cover tile.
   // Themes with homeContinueReadingInMenu keep cover art static and put selection in the menu.
   bool isCoverSelectionIndex(int index) const;
-  // Menu-only windowed refresh is safe when both the previously rendered and current
-  // indices live purely in the button menu (no cover selection chrome changes).
-  bool canUseMenuOnlyPartialUpdate(int fromIndex, int toIndex) const;
   // Cover-only windowed refresh requires the theme's unselected cover baseline.
   bool canUseCoverOnlyPartialUpdate(int fromIndex, int toIndex) const;
   int getHomeContentOffset(const ThemeMetrics& metrics) const;

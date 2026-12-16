@@ -14,7 +14,7 @@ def main() -> int:
     platformio = PLATFORMIO_INI.read_text(encoding="utf-8")
 
     required = [
-        ("HomeActivity.cpp", "canUseMenuOnlyPartialUpdate("),
+        ("HomeActivity.cpp", "decideHomeMenuUpdate("),
         ("HomeActivity.cpp", "setPartialUpdateRect("),
         ("HomeActivity.cpp", "menuOnlyPartialUpdate"),
         ("HomeActivity.cpp", "isCoverSelectionIndex("),
@@ -24,7 +24,7 @@ def main() -> int:
         ("HomeActivity.cpp", "const int renderedSelectorIndex = selectorIndex;"),
         ("HomeActivity.h", "fullRedrawRequired"),
         ("HomeActivity.h", "lastRenderedSelectorIndex"),
-        ("HomeActivity.h", "canUseMenuOnlyPartialUpdate"),
+        ("HomeActivity.h", "lastRenderedMenuIndex"),
     ]
 
     failures = []

@@ -356,7 +356,8 @@ CASES = [
         "name": "HomeActivity uses partial refresh for menu and supported cover selection moves",
         "path": ROOT / "src" / "activities" / "home" / "HomeActivity.cpp",
         "required": [
-            "const bool menuOnlyPartialUpdate = canUseMenuOnlyPartialUpdate(lastRenderedSelectorIndex, renderedSelectorIndex);",
+            "const bool menuOnlyPartialUpdate =",
+            "decideHomeMenuUpdate(",
             "const Rect dirtyRect = GUI.getHomeMenuDirtyRect(menuRect, previousMenuIndex, currentMenuIndex);",
             "renderer.setPartialUpdateRect(dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height);",
             "bool coverOnlyPartialUpdate = canUseCoverOnlyPartialUpdate(lastRenderedSelectorIndex, renderedSelectorIndex);",
@@ -372,7 +373,6 @@ CASES = [
             "std::array<const char*, 6> menuItems{};",
             "GUI.drawButtonMenuRange(renderer, menuRect, menuItemCount, selectedMenuIndex, menuLabel, menuIcon,",
             "GUI.supportsHomeMenuRowUpdates()",
-            "bool HomeActivity::canUseMenuOnlyPartialUpdate",
             "bool HomeActivity::canUseCoverOnlyPartialUpdate",
         ],
         "forbidden": [
@@ -386,7 +386,7 @@ CASES = [
             "bool coverBufferDarkMode = false;",
             "bool fullRedrawRequired = true;",
             "int lastRenderedSelectorIndex = -1;",
-            "bool canUseMenuOnlyPartialUpdate(int fromIndex, int toIndex) const;",
+            "int lastRenderedMenuIndex = -1;",
             "bool canUseCoverOnlyPartialUpdate(int fromIndex, int toIndex) const;",
         ],
         "forbidden": [

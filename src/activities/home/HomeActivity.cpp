@@ -20,6 +20,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "HomeMenuUpdate.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
@@ -51,13 +52,6 @@ bool HomeActivity::isCoverSelectionIndex(const int index) const {
 
   // Base/Lyra paint selection chrome on recent tiles for indices in [0, recentCount).
   return index < static_cast<int>(recentBooks.size());
-}
-
-bool HomeActivity::canUseMenuOnlyPartialUpdate(const int fromIndex, const int toIndex) const {
-  if (!firstRenderDone || fullRedrawRequired || fromIndex < 0 || fromIndex == toIndex) {
-    return false;
-  }
-  return !isCoverSelectionIndex(fromIndex) && !isCoverSelectionIndex(toIndex);
 }
 
 bool HomeActivity::canUseCoverOnlyPartialUpdate(const int fromIndex, const int toIndex) const {
@@ -187,6 +181,11 @@ void HomeActivity::onEnter() {
   const auto base = static_cast<int>(recentBooks.size());
   selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, hasOpdsServers);
   lastRenderedSelectorIndex = -1;
+  lastRenderedMenuIndex = -1;
+  lastRenderedCoverSelected = false;
+  lastRenderedRecentCount = 0;
+  lastRenderedContinueInMenu = false;
+  lastRenderedMenuItemCount = 0;
   fullRedrawRequired = true;
   firstRenderDone = false;
   coverRendered = false;
@@ -435,11 +434,17 @@ void HomeActivity::render(RenderLock&& lock) {
   addMenuItem(tr(STR_FILE_TRANSFER), Transfer);
   addMenuItem(tr(STR_SETTINGS_TITLE), Settings);
 
-  const bool menuOnlyPartialUpdate = canUseMenuOnlyPartialUpdate(lastRenderedSelectorIndex, renderedSelectorIndex);
-  bool coverOnlyPartialUpdate = canUseCoverOnlyPartialUpdate(lastRenderedSelectorIndex, renderedSelectorIndex);
   const int selectedMenuIndex = metrics.homeContinueReadingInMenu
                                     ? renderedSelectorIndex
                                     : renderedSelectorIndex - static_cast<int>(recentBooks.size());
+  const bool menuOnlyPartialUpdate =
+      decideHomeMenuUpdate(
+          HomeMenuRenderState{lastRenderedMenuIndex, lastRenderedCoverSelected, lastRenderedRecentCount,
+                              lastRenderedContinueInMenu, lastRenderedMenuItemCount},
+          firstRenderDone, fullRedrawRequired, isCoverSelectionIndex(renderedSelectorIndex), selectedMenuIndex,
+          static_cast<int>(recentBooks.size()), metrics.homeContinueReadingInMenu, menuItemCount)
+          .menuOnlyPartial;
+  bool coverOnlyPartialUpdate = canUseCoverOnlyPartialUpdate(lastRenderedSelectorIndex, renderedSelectorIndex);
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   LOG_INF("HOME", "menu-update from=%d to=%d recent=%u first=%d full=%d cover=%d/%d partial=%d rows=%d",
           lastRenderedSelectorIndex, renderedSelectorIndex, static_cast<unsigned>(recentBooks.size()),
@@ -467,19 +472,16 @@ void HomeActivity::render(RenderLock&& lock) {
   }
 
   if (menuOnlyPartialUpdate) {
-    const int previousMenuIndex = metrics.homeContinueReadingInMenu
-                                      ? lastRenderedSelectorIndex
-                                      : lastRenderedSelectorIndex - static_cast<int>(recentBooks.size());
-    const int currentMenuIndex = metrics.homeContinueReadingInMenu
-                                     ? renderedSelectorIndex
-                                     : renderedSelectorIndex - static_cast<int>(recentBooks.size());
+    // The previous row comes from the last completed render, not from the current
+    // recentBooks size (HomeMenuUpdate.h explains the drift).
+    const int previousMenuIndex = lastRenderedMenuIndex;
+    const int currentMenuIndex = selectedMenuIndex;
     firstUpdatedMenuIndex = std::min(previousMenuIndex, currentMenuIndex);
     lastUpdatedMenuIndex = std::max(previousMenuIndex, currentMenuIndex);
     const Rect dirtyRect = GUI.getHomeMenuDirtyRect(menuRect, previousMenuIndex, currentMenuIndex);
-#if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
-    LOG_INF("HOME", "menu-window rows=%d..%d logical=%d,%d %dx%d", firstUpdatedMenuIndex, lastUpdatedMenuIndex,
-            dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height);
-#endif
+    LOG_INF("HOME", "menu-dirty prev=%d cur=%d rows=%d..%d rect=%d,%d %dx%d selected=%d", previousMenuIndex,
+            currentMenuIndex, firstUpdatedMenuIndex, lastUpdatedMenuIndex, dirtyRect.x, dirtyRect.y, dirtyRect.width,
+            dirtyRect.height, selectedMenuIndex);
     // Clear and rebuild exactly the menu rows whose selected state changed.
     renderer.fillRect(dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height, false);
     renderer.setPartialUpdateRect(dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height);
@@ -593,6 +595,13 @@ void HomeActivity::render(RenderLock&& lock) {
   }
 
   lastRenderedSelectorIndex = renderedSelectorIndex;
+  // Record what this render actually left on screen so the next move clears the right row
+  // even if recentBooks changes in between (HomeMenuUpdate.h).
+  lastRenderedMenuIndex = selectedMenuIndex;
+  lastRenderedCoverSelected = isCoverSelectionIndex(renderedSelectorIndex);
+  lastRenderedRecentCount = static_cast<int>(recentBooks.size());
+  lastRenderedContinueInMenu = metrics.homeContinueReadingInMenu;
+  lastRenderedMenuItemCount = menuItemCount;
   fullRedrawRequired = false;
 
   firstRenderDone = true;
