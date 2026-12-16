@@ -23,14 +23,34 @@
 #include "hyphenation/Hyphenator.h"
 
 static bool g_sdFont = false;
+static bool g_refuseWidthBlock = false;
 static std::vector<std::string> g_lineWords;
 
+// Pointed refusal: arm it in the breakpoint stub so the next 512 B SmallChunkArray block (the
+// width block, reserved first by hyphenateWordAtIndex) is the one that fails.
+static bool g_refuseNextBlock = false;
+static int g_refusedBlocks = 0;
+
 void* operator new(const size_t size) {
+  if (g_refuseNextBlock && size == 512) {
+    g_refuseNextBlock = false;
+    ++g_refusedBlocks;
+    return nullptr;
+  }
   void* pointer = std::malloc(size ? size : 1);
   if (!pointer) std::abort();
   return pointer;
 }
 void* operator new[](const size_t size) { return operator new(size); }
+void* operator new(const size_t size, const std::nothrow_t&) noexcept {
+  if (g_refuseNextBlock && size == 512) {
+    g_refuseNextBlock = false;
+    ++g_refusedBlocks;
+    return nullptr;
+  }
+  return std::malloc(size ? size : 1);
+}
+void* operator new[](const size_t size, const std::nothrow_t& tag) noexcept { return operator new(size, tag); }
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete[](void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, size_t) noexcept { std::free(pointer); }
@@ -73,6 +93,7 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile&) { return nullptr; }
 // One breakpoint after 8 bytes with a visible hyphen, for any long-enough word.
 std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(std::string_view word, bool, bool) {
   if (word.size() < 12) return {};
+  if (g_refuseWidthBlock) g_refuseNextBlock = true;  // the width reserve runs right after this
   return {{8, true}};
 }
 
@@ -88,11 +109,15 @@ namespace {
 
 constexpr const char* kLong = "abcdefghijklmnopqrst";  // 20 bytes, splits to "abcdefgh-"
 
-std::vector<std::string> runLayout(const size_t wordCount, const bool starveHeap, const bool refuseArenaBlock) {
+std::vector<std::string> runLayout(const size_t wordCount, const bool starveHeap, const bool refuseArenaBlock,
+                                   const bool refuseWidthBlock = false) {
   g_lineWords.clear();
   hostLargestFreeBlock() = 1u << 20;
   hostFreeHeap() = 1u << 20;
   hostHeapMallocRefused() = false;
+  g_refuseNextBlock = false;
+  g_refusedBlocks = 0;
+  g_refuseWidthBlock = refuseWidthBlock;
 
   ParsedText text(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/true);
   for (size_t i = 0; i < wordCount; ++i) {
@@ -109,6 +134,7 @@ std::vector<std::string> runLayout(const size_t wordCount, const bool starveHeap
   text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
 
   hostHeapMallocRefused() = false;
+  g_refuseWidthBlock = false;
   hostLargestFreeBlock() = 1u << 20;
   hostFreeHeap() = 1u << 20;
   return std::vector<std::string>(g_lineWords);
@@ -141,6 +167,21 @@ int main() {
   const auto tokensRefused = runLayout(256, /*starveHeap=*/true, /*refuseArenaBlock=*/false);
   require(!anySplit(tokensRefused), "a refused token growth must not leave a hyphenated prefix");
   require(!tokensRefused.empty() && tokensRefused[0] == kLong, "the refused split must keep the whole word");
+
+  // The width block itself is refused: 256 widths fill the block exactly, so splitting the word
+  // needs a 257th slot and the next 512 B block cannot be taken. The split must be abandoned
+  // before any column is touched (no 256->257 half-write).
+  const auto widthRefused = runLayout(256, /*starveHeap=*/false, /*refuseArenaBlock=*/false,
+                                      /*refuseWidthBlock=*/true);
+  require(g_refusedBlocks >= 1, "the pointed refusal never hit a width block");
+  require(!anySplit(widthRefused), "a refused width block must not leave a hyphenated prefix");
+  require(!widthRefused.empty() && widthRefused[0] == kLong, "the refused width block must keep the whole word");
+  require(widthRefused.size() == 256, "a refused width block must not change the token count");
+
+  // Same boundary, healthy heap: the split succeeds, proving the refusal (not the word count)
+  // is what changed the outcome.
+  const auto widthAllowed = runLayout(256, /*starveHeap=*/false, /*refuseArenaBlock=*/false);
+  require(anySplit(widthAllowed), "the same 256-word layout must split when the width block is available");
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);

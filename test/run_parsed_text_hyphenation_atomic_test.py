@@ -114,7 +114,13 @@ def main() -> int:
         run = subprocess.run([str(binary)], cwd=ROOT, text=True, capture_output=True)
         sys.stdout.write(run.stdout)
         sys.stderr.write(run.stderr)
-        return run.returncode
+        if run.returncode != 0:
+            return run.returncode
+
+    # Counter-proof is the contract check above: deleting the width reserve from production
+    # makes check_contracts() fail. (A runtime mutation build was tried and did not distinguish,
+    # because the later column inserts still refuse the same block.)
+    return 0
 
 
 if __name__ == "__main__":
