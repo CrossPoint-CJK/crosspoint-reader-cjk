@@ -929,28 +929,32 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
 
 std::unique_ptr<Page> Section::loadPage(const int page) {
   static bool firstLoad = true;
-  // The page being deserialized must survive any heap reclaim triggered by the
-  // allocations it is making right now.
-  OomSafeNet::CriticalSection criticalSection;
   if (page < 0) {
     return nullptr;
   }
-  if (build_ && page < static_cast<int>(build_->lut.size())) {
-    return loadPageDuringBuild(page);
+  std::unique_ptr<Page> loaded;
+  {
+    // The page being deserialized must survive any heap reclaim triggered by the allocations it
+    // is making right now. Every servable page leaves through this one boundary.
+    OomSafeNet::CriticalSection criticalSection;
+    if (build_ && page < static_cast<int>(build_->lut.size())) {
+      loaded = loadPageDuringBuild(page);
+    } else {
+      // Not (yet) in the active build: serve from the file on disk -- a finalized section, or a
+      // partial from a previous session whose pages the rebuild hasn't reached again.
+      const int onDisk = partial_ ? partialPageCount_ : (build_ ? 0 : pageCount);
+      if (page < onDisk) loaded = loadPageAt(page);
+    }
   }
-  // Not (yet) in the active build: serve from the file on disk -- a finalized section,
-  // or a partial from a previous session whose pages the rebuild hasn't reached again.
-  const int onDisk = partial_ ? partialPageCount_ : (build_ ? 0 : pageCount);
-  if (page >= onDisk) {
-    return nullptr;
-  }
-  auto loaded = loadPageAt(page);
-  // Page boundary: the reserve may have been spent saving this page, so take it again for
-  // the next one (this point is rebuildable: a failed rearm just leaves less headroom).
-  OomSafeNet::rearmReservation();
-  if (firstLoad) {
-    firstLoad = false;
-    HeapTrace::mark("section-first-load");
+  // Page boundary, outside the critical section: the reserve may have been spent saving this
+  // page. rearmReservation() refuses while the depth is non-zero, so calling it above could
+  // never restore the reserve. A failed rearm is not a recovery: the next read retries here.
+  if (loaded) {
+    OomSafeNet::rearmReservation();
+    if (firstLoad) {
+      firstLoad = false;
+      HeapTrace::mark("section-first-load");
+    }
   }
   return loaded;
 }

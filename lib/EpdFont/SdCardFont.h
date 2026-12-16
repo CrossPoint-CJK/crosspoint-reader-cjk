@@ -251,6 +251,8 @@ class SdCardFont {
     // contiguous inside the coverage allocation.
     uint8_t* miniBitmap = nullptr;
     SmallChunkArray<uint8_t, 2048> miniBitmapChunks;
+    // True only while miniBitmapChunks holds bitmaps from a full (non-metadata-only) build.
+    bool miniBitmapReady = false;
     // Copy target for a glyph whose bytes span two blocks (see resolveChunkedBitmap).
     uint8_t miniBitmapScratch[512] = {};
     uint32_t miniIntervalCount = 0;

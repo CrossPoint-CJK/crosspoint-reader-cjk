@@ -158,6 +158,10 @@ void SdCardFont::freeStyleMiniData(PerStyle& s) {
   s.miniBitmapUsesCoverageArena = false;
   s.miniBitmapUsed = 0;
   s.miniUnderuseRuns = 0;
+  // Return the block-chained bitmap storage too: clear() only drops the elements, so a low-heap
+  // free must reset the array to hand the blocks back.
+  s.miniBitmapChunks = decltype(s.miniBitmapChunks){};
+  s.miniBitmapReady = false;
   freeStyleMiniKern(s);
   memset(&s.miniData, 0, sizeof(s.miniData));
   s.epdFont.data = &s.stubData;
@@ -1502,11 +1506,14 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     if (prewarmCancelled_ || cancelled()) return cancel();
   }
 
+  // Bitmap validity is what decides whether the chunked resolver may be published: a
+  // metadata-only pass rebuilds advances but not bitmaps, so the retained chunks are stale.
+  s.miniBitmapReady = !metadataOnly && !s.miniBitmapUsesCoverageArena;
   // Populate miniData and swap
   s.miniMetadataOnly = metadataOnly;
   s.miniHysteresisPending = !metadataOnly;  // one hysteresis evaluation per rebuild
   memset(&s.miniData, 0, sizeof(s.miniData));
-  if (!s.miniBitmapUsesCoverageArena && s.miniBitmapChunks.size() > 0) {
+  if (!s.miniBitmapUsesCoverageArena && s.miniBitmapReady && s.miniBitmapChunks.size() > 0) {
     // Block-chained bitmap: install the resolver after the memset (which clears it).
     s.miniData.bitmap = s.miniBitmapScratch;  // non-null sentinel for glyphBitmap()
     s.miniData.bitmapAt = &SdCardFont::resolveChunkedBitmap;
