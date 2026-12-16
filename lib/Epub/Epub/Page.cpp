@@ -114,7 +114,7 @@ bool PageImage::deserialize(HalFile& file, PageElementArena& arena, PageElements
     return false;
   }
   ImageBlock* ib = ImageBlock::constructIn(blockMemory);
-  if (!ImageBlock::deserializeInto(file, *ib)) {
+  if (!ImageBlock::deserializeInto(file, *ib, arena)) {
     ib->~ImageBlock();
     LOG_ERR("PGE", "Deserialization failed: bad ImageBlock");
     return false;

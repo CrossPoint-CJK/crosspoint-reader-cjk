@@ -92,7 +92,7 @@ if "pageBuildFailed_ = true;" not in PARSER[PARSER.index("bool ChapterHtmlSlimPa
     failures.append("ChapterHtmlSlimParser.cpp: newPage must fail the build on allocation failure")
 
 # #3 The image paths are fixed, fail-able storage: no throwing string growth on load.
-for needle in ("static constexpr size_t kMaxPathLen", "char imagePath[kMaxPathLen]", "char srcPath[kMaxPathLen]"):
+for needle in ("static constexpr size_t kMaxPathLen", "char imagePath[kMaxPathLen]", "char* srcPath"):
     if needle not in IMAGE_BLOCK_H:
         failures.append(f"ImageBlock.h: missing {needle!r}")
 if "std::string imagePath" in IMAGE_BLOCK_H or "std::string srcPath" in IMAGE_BLOCK_H:

@@ -14,6 +14,7 @@
 #include <string_view>
 #include <utility>
 
+#include "Epub/PageElementArena.h"
 #include "Epub/converters/DirectPixelWriter.h"
 #include "Epub/converters/ImageDecoderFactory.h"
 
@@ -329,7 +330,7 @@ bool ImageBlock::hasValidCache() const {
 bool ImageBlock::needsDecode() const { return !hasValidCache(); }
 
 bool ImageBlock::prepareSource(const PageRenderCancellation* cancellation) {
-  if (srcPath[0] == '\0' || Storage.exists(imagePath)) {
+  if (srcPath == nullptr || srcPath[0] == '\0' || Storage.exists(imagePath)) {
     return true;
   }
   if (cancellation && cancellation->requested()) {
@@ -520,7 +521,7 @@ bool ImageBlock::serialize(HalFile& file) {
     file.write(reinterpret_cast<const uint8_t*>(path), length);
   };
   writePath(imagePath);
-  writePath(srcPath);
+  writePath(srcPath != nullptr ? srcPath : "");
   serialization::writePod(file, width);
   serialization::writePod(file, height);
   return true;
@@ -529,43 +530,71 @@ bool ImageBlock::serialize(HalFile& file) {
 ImageBlock* ImageBlock::constructIn(void* storage) { return new (storage) ImageBlock(); }
 
 ImageBlock* ImageBlock::constructIn(void* storage, const char* imagePath, const char* srcPath, const int16_t width,
-                                    const int16_t height) {
-  if (imagePath == nullptr || srcPath == nullptr || std::strlen(imagePath) >= kMaxPathLen ||
-      std::strlen(srcPath) >= kMaxPathLen) {
+                                    const int16_t height, PageElementArena& arena) {
+  if (imagePath == nullptr || std::strlen(imagePath) >= kMaxPathLen) {
     return nullptr;
   }
   auto* block = new (storage) ImageBlock();
   std::strncpy(block->imagePath, imagePath, kMaxPathLen - 1);
   block->imagePath[kMaxPathLen - 1] = '\0';
-  std::strncpy(block->srcPath, srcPath, kMaxPathLen - 1);
-  block->srcPath[kMaxPathLen - 1] = '\0';
+  // The source href can be longer than the inline buffer; it lives in the page arena.
+  if (srcPath != nullptr && srcPath[0] != '\0') {
+    const size_t len = std::strlen(srcPath);
+    void* memory = arena.take(len + 1, alignof(char));
+    if (memory == nullptr) {
+      block->~ImageBlock();
+      return nullptr;
+    }
+    std::memcpy(memory, srcPath, len + 1);
+    block->srcPath = static_cast<char*>(memory);
+  }
   block->width = width;
   block->height = height;
   return block;
 }
 
-bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block) {
-  // Read the length first and bound it, then fill the fixed buffer directly: growing a
+bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block, PageElementArena& arena) {
+  // Read the length first and bound it, then fill the fixed buffer / arena directly: growing a
   // std::string here would go through the throwing operator new and abort the firmware when
   // the heap cannot serve the copy.
-  const auto readBoundedPath = [&file](char* out, const char* what) -> bool {
-    uint32_t length = 0;
-    if (file.read(&length, sizeof(length)) != sizeof(length)) {
-      LOG_ERR("IMG", "Deserialization failed: truncated %s length", what);
+  uint32_t imageLen = 0;
+  if (file.read(&imageLen, sizeof(imageLen)) != sizeof(imageLen)) {
+    LOG_ERR("IMG", "Deserialization failed: truncated image path length");
+    return false;
+  }
+  if (imageLen >= kMaxPathLen) {
+    LOG_ERR("IMG", "Deserialization failed: image path length %u too large", static_cast<unsigned>(imageLen));
+    return false;
+  }
+  if (imageLen > 0 && file.read(block.imagePath, imageLen) != static_cast<int32_t>(imageLen)) {
+    LOG_ERR("IMG", "Deserialization failed: truncated image path");
+    return false;
+  }
+  block.imagePath[imageLen] = '\0';
+
+  uint32_t srcLen = 0;
+  if (file.read(&srcLen, sizeof(srcLen)) != sizeof(srcLen)) {
+    LOG_ERR("IMG", "Deserialization failed: truncated source path length");
+    return false;
+  }
+  if (srcLen + 1 > PageElementArena::kBlockBytes) {
+    LOG_ERR("IMG", "Deserialization failed: source path length %u too large", static_cast<unsigned>(srcLen));
+    return false;
+  }
+  if (srcLen > 0) {
+    void* memory = arena.take(srcLen + 1, alignof(char));
+    if (memory == nullptr) {
+      LOG_ERR("IMG", "Deserialization failed: no arena space for the source path");
       return false;
     }
-    if (length >= kMaxPathLen) {
-      LOG_ERR("IMG", "Deserialization failed: %s length %u too large", what, static_cast<unsigned>(length));
+    if (file.read(memory, srcLen) != static_cast<int32_t>(srcLen)) {
+      LOG_ERR("IMG", "Deserialization failed: truncated source path");
       return false;
     }
-    if (length > 0 && file.read(out, length) != static_cast<int32_t>(length)) {
-      LOG_ERR("IMG", "Deserialization failed: truncated %s", what);
-      return false;
-    }
-    out[length] = '\0';
-    return true;
-  };
-  if (!readBoundedPath(block.imagePath, "image path") || !readBoundedPath(block.srcPath, "source path")) return false;
+    static_cast<char*>(memory)[srcLen] = '\0';
+    block.srcPath = static_cast<char*>(memory);
+  }
+
   int16_t w = 0;
   int16_t h = 0;
   if (file.read(&w, sizeof(w)) != sizeof(w) || file.read(&h, sizeof(h)) != sizeof(h)) {
@@ -577,9 +606,8 @@ bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block) {
   return true;
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
-  std::unique_ptr<ImageBlock> block(new (std::nothrow) ImageBlock());
-  if (!block) return nullptr;
-  if (!deserializeInto(file, *block)) return nullptr;
-  return block;
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile&) {
+  // The page loader uses the arena path (PageImage::deserialize). A heap block cannot own the
+  // arena-backed source href, so the legacy path is not supported.
+  return nullptr;
 }

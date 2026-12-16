@@ -20,7 +20,7 @@
 
 namespace {
 // Longest href the allocation-free read will normalise into its stack buffer.
-constexpr size_t kMaxItemHrefLen = 512;
+constexpr size_t kMaxItemHrefLen = 1024;
 }  // namespace
 
 bool Epub::findContentOpfFile(std::string* contentOpfFile) const {

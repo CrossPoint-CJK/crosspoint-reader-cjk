@@ -26,7 +26,7 @@
 constexpr size_t MIN_SIZE_FOR_POPUP = 10 * 1024;  // 10KB
 // Fixed buffer for the resolved/cached image paths and the alt label. The image path chain
 // must not build std::strings (each one is a throwing allocation on a drained heap).
-constexpr size_t kImagePathCap = 512;
+constexpr size_t kImagePathCap = 1024;
 constexpr size_t PARSE_BUFFER_SIZE = 1024;
 // Expat keeps parser state alongside the input buffer, so on a drained heap a 1 KiB
 // request can fail even when ~2 KiB is free. Smaller steps let the section keep parsing.
@@ -374,10 +374,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     self->xpathListItemIndex++;
   }
 
-  // Extract class, style, id, and dir attributes for CSS/RTL processing
-  std::string classAttr;
-  std::string styleAttr;
-  std::string dirAttr;
+  // Extract class, style, id, and dir attributes for CSS/RTL processing. The values live in
+  // Expat's argument array for this callback, so views avoid three std::string allocations.
+  std::string_view classAttr;
+  std::string_view styleAttr;
+  std::string_view dirAttr;
   if (atts != nullptr) {
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "class") == 0) {
@@ -429,10 +430,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
   // HTML dir attribute overrides CSS direction (case-insensitive per HTML spec)
   if (!dirAttr.empty()) {
-    if (strcasecmp(dirAttr.c_str(), "rtl") == 0) {
+    if (strcasecmp(dirAttr.data(), "rtl") == 0) {
       cssStyle.direction = CssTextDirection::Rtl;
       cssStyle.defined.direction = 1;
-    } else if (strcasecmp(dirAttr.c_str(), "ltr") == 0) {
+    } else if (strcasecmp(dirAttr.data(), "ltr") == 0) {
       cssStyle.direction = CssTextDirection::Ltr;
       cssStyle.defined.direction = 1;
     }
@@ -553,25 +554,27 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         LOG_DBG("EHP", "Found image: src=%.*s", static_cast<int>(src.size()), src.data());
 
         {
-          // Resolve and cache paths into fixed buffers: the std::string chain here (decode +
-          // normalise + substr + to_string + concatenations) allocated ~8 times per image and
-          // aborted a drained heap before any placement check could run.
-          char combined[kImagePathCap];
-          size_t combinedLen = 0;
-          char decoded[kImagePathCap];
-          size_t decodedLen = 0;
-          char resolved[kImagePathCap];
-          size_t resolvedLen = 0;
-          const bool resolvedOk =
-              FsHelpers::appendPath(combined, sizeof(combined), combinedLen, self->contentBase) &&
-              FsHelpers::appendPath(combined, sizeof(combined), combinedLen, src) &&
-              FsHelpers::decodeUriEscapesTo(combined, combinedLen, decoded, sizeof(decoded), decodedLen) &&
-              FsHelpers::normalisePathTo(decoded, decodedLen, resolved, sizeof(resolved) - 1, resolvedLen);
-          resolved[resolvedLen] = '\0';
+          // Resolve and cache paths into two fixed buffers (reused between the sequential
+          // steps): the std::string chain here (decode + normalise + substr + to_string +
+          // concatenations) allocated ~8 times per image and aborted a drained heap before
+          // any placement check could run. The buffers cover a URI far longer than the 512 B
+          // that used to reject a legal 550 B href.
+          char pathA[kImagePathCap];
+          size_t pathALen = 0;
+          char pathB[kImagePathCap];
+          size_t pathBLen = 0;
+          const bool resolvedOk = FsHelpers::appendPath(pathA, sizeof(pathA), pathALen, self->contentBase) &&
+                                  FsHelpers::appendPath(pathA, sizeof(pathA), pathALen, src) &&
+                                  FsHelpers::decodeUriEscapesTo(pathA, pathALen, pathB, sizeof(pathB), pathBLen) &&
+                                  FsHelpers::normalisePathTo(pathB, pathBLen, pathA, sizeof(pathA) - 1, pathALen);
+          pathA[pathALen] = '\0';
+          const char* resolved = pathA;
+          const size_t resolvedLen = pathALen;
 
           if (!resolvedOk) {
-            self->pageBuildFailed_ = true;
-            LOG_ERR("EHP", "Image path too long free=%u max=%u",
+            // An unresolvable path cannot be rendered; fall back to alt/skip instead of failing
+            // the whole section.
+            LOG_ERR("EHP", "Image path too long to resolve free=%u max=%u",
                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                     static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
           } else if (ImageDecoderFactory::isFormatSupported(resolved)) {
@@ -579,15 +582,15 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
             const size_t dot = resolvedView.rfind('.');
             const std::string_view ext = dot == std::string_view::npos ? std::string_view() : resolvedView.substr(dot);
 
-            char cached[kImagePathCap];
-            size_t cachedLen = 0;
-            const bool cachedOk = FsHelpers::appendPath(cached, sizeof(cached), cachedLen, self->imageBasePath) &&
-                                  FsHelpers::appendUnsigned(cached, sizeof(cached), cachedLen, self->imageCounter++) &&
-                                  FsHelpers::appendPath(cached, sizeof(cached), cachedLen, ext);
-            cached[cachedLen] = '\0';
+            pathBLen = 0;
+            const bool cachedOk = FsHelpers::appendPath(pathB, sizeof(pathB), pathBLen, self->imageBasePath) &&
+                                  FsHelpers::appendUnsigned(pathB, sizeof(pathB), pathBLen, self->imageCounter++) &&
+                                  FsHelpers::appendPath(pathB, sizeof(pathB), pathBLen, ext);
+            pathB[pathBLen] = '\0';
+            const char* cached = pathB;
+            const size_t cachedLen = pathBLen;
 
             if (!cachedOk) {
-              self->pageBuildFailed_ = true;
               LOG_ERR("EHP", "Image cache path too long free=%u max=%u",
                       static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                       static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
@@ -793,15 +796,17 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->depth += 1;
                   return;
                 }
-                ImageBlock* imageBlock =
-                    ImageBlock::constructIn(blockMemory, cached, resolved, displayWidth, displayHeight);
+                ImageBlock* imageBlock = ImageBlock::constructIn(blockMemory, cached, resolved, displayWidth,
+                                                                 displayHeight, self->currentPage->elementArena);
                 if (imageBlock == nullptr) {
-                  // Path too long for the inline buffer: fail the build rather than truncate
-                  // the path and render a different file. Depth stays consistent.
+                  // The cached path did not fit its inline buffer or the arena could not hold the
+                  // source href: fail the build rather than truncate and render a different file.
                   self->parseErrorReason_ = ParseErrorReason::ImageOom;
                   self->pageBuildFailed_ = true;
-                  LOG_ERR("EHP", "Image path too long (%u/%u bytes)", static_cast<unsigned>(cachedLen),
-                          static_cast<unsigned>(resolvedLen));
+                  LOG_ERR("EHP", "ImageBlock placement failed (cached=%u src=%u bytes free=%u max=%u)",
+                          static_cast<unsigned>(cachedLen), static_cast<unsigned>(resolvedLen),
+                          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
                   self->skipUntilDepth = self->depth;
                   self->depth += 1;
                   return;
@@ -852,8 +857,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
               } else {
                 // A supported image that could not be probed would leave the page without it;
                 // fail the build so the section is not committed as a cache missing the image.
+                // A bad or missing image (or a low-heap probe failure) is a per-image
+                // degradation: fall back to the alt text / skip rather than failing the whole
+                // section build.
                 LOG_ERR("EHP", "Failed to get image dimensions");
-                self->pageBuildFailed_ = true;
                 Storage.remove(cached);
               }
             }
@@ -880,6 +887,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
           self->skipUntilDepth = self->depth - 1;
           return;
         }
+        // The alt label did not fit the buffer: report it instead of dropping it silently.
+        LOG_ERR("EHP", "Alt text too long (%u bytes), image skipped", static_cast<unsigned>(alt.size()));
       }
 
       // No alt text, skip

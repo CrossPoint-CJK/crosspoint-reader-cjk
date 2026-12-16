@@ -69,6 +69,31 @@ int main() {
             "an over-long path must be refused");
   }
 
+  // A legal 550-byte URI resolves in the parser-sized buffers (the old 512 B cap rejected it).
+  {
+    char contentBase[1024];
+    size_t contentBaseLen = 0;
+    require(FsHelpers::appendPath(contentBase, sizeof(contentBase), contentBaseLen, "OEBPS/"),
+            "long content base must fit");
+    char combined[1024];
+    size_t combinedLen = 0;
+    require(FsHelpers::appendPath(combined, sizeof(combined), combinedLen, contentBase), "long base append");
+    // 550 bytes of path, ending in an extension.
+    for (int i = 0; i < 545; ++i) {
+      require(FsHelpers::appendPath(combined, sizeof(combined), combinedLen, "a"), "long path append");
+    }
+    require(FsHelpers::appendPath(combined, sizeof(combined), combinedLen, ".png"), "long ext append");
+    char decoded[1024];
+    size_t decodedLen = 0;
+    char resolved[1024];
+    size_t resolvedLen = 0;
+    const bool ok = FsHelpers::decodeUriEscapesTo(combined, combinedLen, decoded, sizeof(decoded), decodedLen) &&
+                    FsHelpers::normalisePathTo(decoded, decodedLen, resolved, sizeof(resolved) - 1, resolvedLen);
+    resolved[resolvedLen] = '\0';
+    require(ok, "a 550-byte URI must resolve in 1 KiB buffers");
+    require(resolvedLen == combinedLen, "the long URI must be preserved, not truncated");
+  }
+
   // Empty src leaves just the content base.
   {
     char resolved[64];

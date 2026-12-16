@@ -2,23 +2,27 @@
 #include <HalStorage.h>
 
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <string>
 
 #include "Block.h"
 #include "Epub/PageRenderCancellation.h"
 
+class PageElementArena;
+
 class ImageBlock final : public Block {
  public:
-  // Longest stored path in bytes, excluding the terminator. The paths are inline fixed buffers
-  // so the deserialize path never grows a throwing std::string (which aborts the
-  // -fno-exceptions build when the heap cannot serve the copy); two 384-byte buffers plus the
-  // object still fit the 1 KiB page-arena block this is placed in.
+  // Longest inline cached-image path (bytes, excluding the terminator). The cached path is
+  // short (imageBasePath + counter + ext); the book-internal source href can be much longer,
+  // so it is copied into the page arena instead of this buffer.
   static constexpr size_t kMaxPathLen = 384;
 
   ~ImageBlock() override = default;
 
   const char* getImagePath() const { return imagePath; }
+  // Arena-owned source href; null/empty once the image is known to be extracted.
+  const char* getSrcPath() const { return srcPath; }
   int16_t getWidth() const { return width; }
   int16_t getHeight() const { return height; }
 
@@ -56,18 +60,19 @@ class ImageBlock final : public Block {
   // Arena path: constructs an empty block in caller-provided storage and fills it from the
   // file, so a page load needs no heap object and no shared_ptr control block per image.
   static ImageBlock* constructIn(void* storage);
-  // Build path: the block also lives in the page arena. Returns null when a path is null or
-  // longer than kMaxPathLen, so the caller can fail the build instead of truncating the path.
+  // Build path: the cached image path is stored inline; the (possibly long) source href is
+  // copied into the page arena, so a legal URI longer than the inline buffer is not refused.
+  // Returns null when the cached path does not fit or the arena cannot hold the href.
   static ImageBlock* constructIn(void* storage, const char* imagePath, const char* srcPath, int16_t width,
-                                 int16_t height);
-  static bool deserializeInto(FsFile& file, ImageBlock& block);
-  // Heap bytes this block holds: the paths are inline, so the object is the whole cost.
-  size_t residentBytes() const { return sizeof(*this); }
+                                 int16_t height, PageElementArena& arena);
+  static bool deserializeInto(FsFile& file, ImageBlock& block, PageElementArena& arena);
+  // Heap bytes this block holds: the inline object plus the arena-owned source href.
+  size_t residentBytes() const { return sizeof(*this) + (srcPath != nullptr ? std::strlen(srcPath) + 1 : 0); }
 
  private:
   ImageBlock() = default;  // arena/deserializeInto path fills the fields directly
   char imagePath[kMaxPathLen] = {};
-  char srcPath[kMaxPathLen] = {};  // book-internal source href; empty once known-extracted
+  char* srcPath = nullptr;  // arena-owned; empty once known-extracted
   int16_t width = 0;
   int16_t height = 0;
 

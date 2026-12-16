@@ -92,11 +92,11 @@ ImageBlock* ImageBlock::constructIn(void* storage) {
   return new (storage) ImageBlock();
 }
 
-bool ImageBlock::deserializeInto(HalFile&, ImageBlock& block) {
+bool ImageBlock::deserializeInto(HalFile&, ImageBlock& block, PageElementArena&) {
   ++g_deserializeInto;
   if (!g_deserializeIntoOk) {
     // A real payload that only ~ImageBlock() can release: a missing destructor shows up as
-    // an ASan leak. The path is inline now, so fill the buffer instead of a std::string.
+    // an ASan leak. The cached path is inline, so fill the buffer instead of a std::string.
     std::memset(block.imagePath, 'x', 200);
     block.imagePath[200] = '\0';
     return false;
