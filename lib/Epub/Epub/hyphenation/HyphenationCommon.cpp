@@ -1,6 +1,8 @@
 #include "HyphenationCommon.h"
 
+#include <Logging.h>
 #include <Utf8.h>
+#include <esp_heap_caps.h>
 
 namespace {
 
@@ -181,6 +183,17 @@ void trimSurroundingPunctuationAndFootnote(std::vector<CodepointInfo>& cps) {
 
 std::vector<CodepointInfo> collectCodepoints(const std::string_view word) {
   std::vector<CodepointInfo> cps;
+  // The reserve used to be sized by the byte length, but each entry is 16 bytes, so a
+  // 200-byte word asked for ~3 KB in one request and then aborted the firmware when the
+  // drained heap could not serve it. Only reserve when the request actually fits; when it
+  // does not, skip hyphenation for this word (fewer break points, never a crash).
+  const size_t needed = word.size() * sizeof(CodepointInfo);
+  if (needed > heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)) {
+    LOG_ERR("HYPH", "word too long to hyphenate safely: bytes=%u needed=%u maxAlloc=%u",
+            static_cast<unsigned>(word.size()), static_cast<unsigned>(needed),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return cps;
+  }
   cps.reserve(word.size());
 
   const unsigned char* ptr = reinterpret_cast<const unsigned char*>(word.data());

@@ -66,6 +66,12 @@ def main() -> int:
             "const int totalPages = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;" not in activity:
         raise SystemExit("position persistence must keep the live estimate")
 
+    hyph = (ROOT / "lib" / "Epub" / "Epub" / "hyphenation" / "HyphenationCommon.cpp").read_text(encoding="utf-8")
+    if "needed > heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)" not in hyph:
+        raise SystemExit("collectCodepoints must refuse a reserve that cannot fit")
+    if "cps.reserve(word.size());\n" in hyph and hyph.index("cps.reserve(word.size());") < hyph.index("needed > heap_caps"):
+        raise SystemExit("collectCodepoints must check headroom before reserving")
+
     print("DISPLAY_PAGE_TOTAL_OK")
     return 0
 
