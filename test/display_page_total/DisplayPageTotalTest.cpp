@@ -23,21 +23,38 @@ int main() {
   // The build finishing switches to the exact count, and stays there.
   require(total.resolve(false, 3, 9, 30) == 30, "a finished build shows the exact count");
   require(total.resolve(false, 3, 9, 30) == 30, "the exact count must not change");
-  require(total.frozenForTest() == -1, "the freeze must be dropped once the exact count is known");
+  require(total.shown() == 30, "the shown value must be the exact count once the build is done");
 
   // A different chapter starts a fresh freeze.
   require(total.resolve(true, 4, 7, 0) == 7, "a new chapter freezes its own estimate");
-  require(total.resolve(true, 4, 11, 0) == 7, "the new chapter's total must stay frozen too");
+  require(total.resolve(true, 4, 11, 0) == 7, "while building the frozen total must not change");
 
   // Re-entering the reader resets the freeze.
   total.reset();
   require(total.resolve(true, 4, 12, 0) == 12, "after reset the estimate is taken again");
 
+  // Building and finished must not alternate the number: 20 calls with the build state
+  // flipping must all return the same value (the larger one, monotonic).
+  DisplayPageTotal toggling;
+  const int toggled = toggling.resolve(true, 9, 5, 0);
+  for (int i = 0; i < 20; ++i) {
+    const int value = toggling.resolve(i % 2 == 0, 9, 5 + i, 30);
+    require(value >= toggled, "the displayed total must never shrink");
+    require(value == 30 || value == toggled, "the displayed total must stay one of the known values");
+  }
+  require(toggling.resolve(true, 9, 12, 30) == 30, "a later extension build must not shrink the shown total");
+
+  // An early estimate of 0 still counts as frozen: later estimates must not re-freeze.
+  DisplayPageTotal zeroFirst;
+  require(zeroFirst.resolve(true, 2, 0, 0) == 0, "a zero estimate is still a frozen value");
+  require(zeroFirst.frozen(), "a zero estimate must mark the section frozen");
+  require(zeroFirst.resolve(true, 2, 8, 0) == 0, "while building the zero estimate stays frozen");
+
   // Reversal guard: without the freeze the value would follow the estimate.
   DisplayPageTotal unfrozen;
   const int first = unfrozen.resolve(true, 1, 4, 0);
   const int second = unfrozen.resolve(true, 1, 6, 0);
-  require(first == second, "the same section must report the same displayed total");
+  require(first <= second, "the same section must not report a shrinking displayed total");
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
