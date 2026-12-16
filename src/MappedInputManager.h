@@ -79,6 +79,9 @@ class MappedInputManager {
 #ifdef ENABLE_SERIAL_INPUT_TEST
   void beginTestInputFrame();
   void setTestButtonPressed(Button button, bool pressed);
+  // Test injection sets logical buttons; a derived button (NavNext/NavPrevious) must still see
+  // its sources, exactly like mapButton() derives them from the physical side/front keys.
+  bool testButtonState(Button button, int kind) const;  // kind 0 = pressed, 1 = released, 2 = held
   void tapTestButton(Button button);
   void clearTestButtons();
 #endif

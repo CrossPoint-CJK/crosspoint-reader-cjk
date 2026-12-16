@@ -73,6 +73,10 @@ Related history: `76c0a1bc`, `d720891b`, `d92649d5`, `489e028a`, `2b79de3d`.
 
 ### 6. UI portrait inversion and orientation-aware input
 
+- The X4 side-key pair is resolved once in `src/input/SideButtonMap.h`. The SDK decodes the physically upper key as `BTN_DOWN` (InputManager group-2 ADC order) while `BTN_UP` is meant to mean physical upper (see the M5Paper wheel note in `BoardConfig.h`), so the app layer swaps the pair there. Every side path — `Up`/`Down`, `PageBack`/`PageForward`, and `NavNext`/`NavPrevious` through them — must use that table; do not reintroduce raw `HalGPIO::BTN_UP`/`BTN_DOWN` in the mapping layer, and do not edit the SDK submodule for it.
+- Side keys split into two classes with different orientation rules: `PageBack`/`PageForward` are semantic paging and never swap under portrait inversion (inversion is handled by mirroring the four front roles), while `Up`/`Down` are spatial and mirror once in inverted portrait when `frontButtonFollowOrientation` is on. Landscape counter-clockwise keeps its semantic previous/next swap for paging only.
+- `sideButtonLayout` sets which physical key is previous/next for both reader paging and menu navigation. `SIDE_BUTTONS_DISABLED` disables reader paging only: menus must stay navigable, so they fall back to the `PREV_NEXT` pair.
+
 - Reader orientation and UI orientation are separate persisted settings.
 - The reader supports its full orientation set; normal UI activities intentionally support Portrait and Portrait Inverted.
 - UI inversion applies to the complete interface, not only the reader: Home, Settings, dialogs, keyboard, Wi-Fi, font catalog, and update screens must enter with the UI orientation.

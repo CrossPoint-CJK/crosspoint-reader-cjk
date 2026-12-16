@@ -10,6 +10,7 @@
 #include "components/UITheme.h"
 #include "input/BluetoothPageTurnState.h"
 #include "input/FrontButtonOrientation.h"
+#include "input/SideButtonMap.h"
 
 MappedInputManager::Orientation MappedInputManager::currentOrientation() const {
   if (!renderer) return effectiveOrientation;
@@ -57,8 +58,13 @@ uint8_t MappedInputManager::hintFrontHardwareIndex(const uint8_t screenSlotIndex
                                                    toFrontButtonOrientation(currentOrientation()), screenSlotIndex);
 }
 
+static_assert(SideButtonMap::kPhysicalUpper == HalGPIO::BTN_DOWN, "side polarity drifted from HalGPIO");
+static_assert(SideButtonMap::kPhysicalLower == HalGPIO::BTN_UP, "side polarity drifted from HalGPIO");
+
 bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
-  const auto sideLayout = SETTINGS.sideButtonLayout;
+  const auto sideLayout = static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout);
+  const SideButtonMap::SideRoles side = SideButtonMap::resolve(sideLayout, SETTINGS.frontButtonFollowOrientation,
+                                                               toFrontButtonOrientation(currentOrientation()));
 
   switch (button) {
     case Button::Back:
@@ -70,44 +76,24 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
     case Button::Right:
       return (gpio.*fn)(mapFrontHardwareIndex(SETTINGS.frontButtonRight));
     case Button::Up:
-      // Side buttons remain fixed for Up/Down.
-      return (gpio.*fn)(HalGPIO::BTN_UP);
+      return side.up != SideButtonMap::kNone && (gpio.*fn)(side.up);
     case Button::Down:
-      // Side buttons remain fixed for Up/Down.
-      return (gpio.*fn)(HalGPIO::BTN_DOWN);
+      return side.down != SideButtonMap::kNone && (gpio.*fn)(side.down);
     case Button::Power:
       // Power button bypasses remapping.
       return (gpio.*fn)(HalGPIO::BTN_POWER);
     case Button::PageBack:
-      // Reader page navigation uses side buttons and can be swapped via settings.
-      switch (sideLayout) {
-        case CrossPointSettings::PREV_NEXT:
-          return (gpio.*fn)(HalGPIO::BTN_UP);
-        case CrossPointSettings::NEXT_PREV:
-          return (gpio.*fn)(HalGPIO::BTN_DOWN);
-        case CrossPointSettings::SIDE_BUTTONS_DISABLED:
-        default:
-          return false;
-      }
+      // Reader paging: semantic previous/next, never mirrored by portrait inversion.
+      return side.previous != SideButtonMap::kNone && (gpio.*fn)(side.previous);
     case Button::PageForward:
-      // Reader page navigation uses side buttons and can be swapped via settings.
-      switch (sideLayout) {
-        case CrossPointSettings::PREV_NEXT:
-          return (gpio.*fn)(HalGPIO::BTN_DOWN);
-        case CrossPointSettings::NEXT_PREV:
-          return (gpio.*fn)(HalGPIO::BTN_UP);
-        case CrossPointSettings::SIDE_BUTTONS_DISABLED:
-        default:
-          return false;
-      }
+      return side.next != SideButtonMap::kNone && (gpio.*fn)(side.next);
     case Button::NavNext:
-      // Logical "next item" navigation: side Down + front Right, with the control axis flipped in
-      // INVERTED / LANDSCAPE_CCW (frontButtonFollowOrientation) so it matches the rotated hint labels.
-      return isNavDirectionSwapped() ? (mapButton(Button::Up, fn) || mapButton(Button::Left, fn))
+      // Menus: side next plus the front key on the same axis. Only the front pair follows the
+      // Landscape CCW semantic swap; the side pair already carries its own orientation rule.
+      return isNavDirectionSwapped() ? (mapButton(Button::Down, fn) || mapButton(Button::Left, fn))
                                      : (mapButton(Button::Down, fn) || mapButton(Button::Right, fn));
     case Button::NavPrevious:
-      // Logical "previous item" navigation: side Up + front Left, axis-flipped in the same orientations.
-      return isNavDirectionSwapped() ? (mapButton(Button::Down, fn) || mapButton(Button::Right, fn))
+      return isNavDirectionSwapped() ? (mapButton(Button::Up, fn) || mapButton(Button::Right, fn))
                                      : (mapButton(Button::Up, fn) || mapButton(Button::Left, fn));
   }
 
@@ -330,7 +316,7 @@ bool MappedInputManager::wasPressed(const Button button) const {
       mapButton(button, &HalGPIO::wasPressed) || checkBluetooth(button, &BluetoothPageTurnState::wasPageBackPressed,
                                                                 &BluetoothPageTurnState::wasPageForwardPressed);
 #ifdef ENABLE_SERIAL_INPUT_TEST
-  return physical || testButtons[static_cast<size_t>(button)].pressed;
+  return physical || testButtonState(button, 0);
 #else
   return physical;
 #endif
@@ -342,7 +328,7 @@ bool MappedInputManager::wasReleased(const Button button) const {
       mapButton(button, &HalGPIO::wasReleased) || checkBluetooth(button, &BluetoothPageTurnState::wasPageBackReleased,
                                                                  &BluetoothPageTurnState::wasPageForwardReleased);
 #ifdef ENABLE_SERIAL_INPUT_TEST
-  return physical || testButtons[static_cast<size_t>(button)].released;
+  return physical || testButtonState(button, 1);
 #else
   return physical;
 #endif
@@ -353,7 +339,7 @@ bool MappedInputManager::isPressed(const Button button) const {
       mapButton(button, &HalGPIO::isPressed) ||
       checkBluetooth(button, &BluetoothPageTurnState::isPageBackPressed, &BluetoothPageTurnState::isPageForwardPressed);
 #ifdef ENABLE_SERIAL_INPUT_TEST
-  return physical || testButtons[static_cast<size_t>(button)].held;
+  return physical || testButtonState(button, 2);
 #else
   return physical;
 #endif
@@ -431,6 +417,19 @@ void MappedInputManager::tapTestButton(const Button button) {
 }
 
 void MappedInputManager::clearTestButtons() { testButtons.fill({}); }
+
+bool MappedInputManager::testButtonState(const Button button, const int kind) const {
+  const auto stateOf = [this, kind](const Button b) {
+    const TestButtonState& state = testButtons[static_cast<size_t>(b)];
+    return kind == 0 ? state.pressed : kind == 1 ? state.released : state.held;
+  };
+  if (stateOf(button)) return true;
+  // Derived navigation buttons follow their sources so INPUT:UP/DOWN and INPUT:LEFT/RIGHT drive
+  // menus exactly like the physical keys do.
+  if (button == Button::NavNext) return stateOf(Button::Down) || stateOf(Button::Right);
+  if (button == Button::NavPrevious) return stateOf(Button::Up) || stateOf(Button::Left);
+  return false;
+}
 #endif
 
 MappedInputManager::Labels MappedInputManager::mapLabels(const char* back, const char* confirm, const char* previous,

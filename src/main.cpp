@@ -228,6 +228,10 @@ bool parseSerialTestButton(String name, MappedInputManager::Button& button) {
     button = MappedInputManager::Button::Up;
   } else if (name == "DOWN") {
     button = MappedInputManager::Button::Down;
+  } else if (name == "PAGEBACK") {
+    button = MappedInputManager::Button::PageBack;
+  } else if (name == "PAGEFORWARD") {
+    button = MappedInputManager::Button::PageForward;
   } else if (name == "NAVNEXT") {
     button = MappedInputManager::Button::NavNext;
   } else if (name == "NAVPREVIOUS") {
