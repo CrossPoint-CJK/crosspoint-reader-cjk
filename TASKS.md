@@ -981,3 +981,12 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - golden 新鲜度改为**生成到临时路径再逐字节比** + 损坏行负对照；golden 加 `.clang-format DisableFormat` 保持稳定。**Lead 独立验证：改 golden 一行 → rc=1**（此前该检查永不失败）。
 - `uint8_t` 设置显式转 `bool`；`docs/fork-features.md` 补 “with following enabled” 条件。
 - `run_gate.py` 6/6（86 suites）。
+
+## 第六轮四条图像阻断修复（2026-12-16，dev-2 `c406d79c`）
+
+- ① 长 `id`：`pendingAnchorId` 由 owning `std::string` 改为 `char[kMaxAnchorIdLen]` + `uint16_t len` + `std::string_view` 视图。
+- ② **OOM 与坏图分开**：`ImageDecoderFactory::getDecoder(path, bool* outOfMemory)`；解析器聚合 `probeOom = probeOom || extractOom || decoderOom || dimsOom`，真实 OOM 走 `ParseErrorReason::ImageOom` + `pageBuildFailed_`（整节重试），不再当正常构建提交缓存。
+- ③ 路径终止符改为**仅当 `resolvedOk` 时写** `pathA[pathALen]`。
+- ④ `srcLen` 边界改为直接比较 `srcLen >= kBlockBytes`，不再用 `srcLen + 1`（`UINT32_MAX` 回绕）。
+- alt 改流式；`run_image_path_chain_test.py` 新增 8 个变异，**正好覆盖这四条**（Lead 实跑确认：probe OOM / 终止符未校验 / 长度回绕 / alt 丢弃 均被检出）。
+- Lead 逐条核实 + `run_gate.py` 6/6。
