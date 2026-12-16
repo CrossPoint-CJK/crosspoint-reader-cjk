@@ -879,3 +879,9 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - `e10e58cc`（dev-2，cherry-pick 后为 `809ba7e2` 的父）：图像失败路径保持 XML 深度并置失败；新增 `newPage()`（nothrow）替换全部**裸 `new Page`**（`grep "new Page()"` 归零）；内联图像路径改为**不抛的存储**（`ImageBlock.cpp` 的 throwing `resize` 移除）。新增 `run_image_failure_depth_test.py`。
   - 合并冲突解决：`ChapterHtmlSlimParser.cpp` 5 处冲突**取 dev-2 版本**（它覆盖了 dev-3 早先的深度修复并额外解决裸 `new Page`）；解决后 `pageBuildFailed_` 引用 11 处、`newPage(` 9 处、裸 `new Page()` 0 处。
 - B3（PageImageArenaTest 的 inventory/UBSan 负对照）已单开给 dev-4。
+
+## 重复提交拦截 + 真机复测（2026-12-16，master `bbe2fec9`）
+
+- dev-2 又交了 `0c997a1c`（`nothrow page allocation and a heap-checked path read`），经比对与已合入的 `e10e58cc` 是**同一批改动的另一版实现**（`git diff e10e58cc 0c997a1c` 达 39 文件）。已核实 master 现状：`ImageBlock` 用固定 `char imagePath[kMaxPathLen]` + `readBoundedPath`（throwing `resize` 已消失）、`new Page()` 归零、`newPage()` 9 处。
+- 已要求 dev-2 **rebase 到最新 master，只交 master 真正缺的部分**（例如 `run_image_path_bounded_read_test.py` master 没有）；若已被覆盖则直接回报“无增量”，不为交东西而改代码。
+- 真机 `img1`：`abort=0`、无 panic、渲染 20/24、中位 **1125ms**、`MinFree 1228 / MaxAlloc_min 2036`。
