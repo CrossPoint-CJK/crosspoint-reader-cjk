@@ -864,3 +864,11 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 
 - `c6c5a30c`（dev-3）：`extractLine` 由 void 改 bool（13 个失败出口 `return false`、两条成功路径 `return true`）；`layoutAndExtractLines` 失败时置 `lineDropped_` 并跳过 `eraseFront`（保留 token）；新增 `lineDropped()/clearLineDropped()`；`ChapterHtmlSlimParser` 两处调用点检查后置 `pageBuildFailed_`，经 `parseStep → PageLineOom → Section` 上报。至此 reviewer 必须修 5 的**两半都已完成**。
 - 真机 `el1`：`abort=0`、渲染 22/24、中位 1112ms、`MinFree 1164 / MaxAlloc_min 1140`。
+
+## Reviewer 修复批次 2（2026-12-16，master `635efe3f`，gate 6/6）
+
+- `ee915475`（dev-3，cherry-pick `2f0c74fa`）：必须修 1（EOF：`finishParse` 检测 `pageBuildFailed_`/`lineDropped` 并拒绝提交最后页；`Section::finalizeBuild` 检查 `finishParse()` 返回值，否则 `failBuild(PageWrite)` + abandon）+ 必须修 2 的深度部分（图像 start handler 5 个早退点改为置 `pageBuildFailed_`，XML 深度不再错位）。
+- `0856a20e`（dev-3，cherry-pick `de4ac2af`）：必须修 3（`liveTotalPages` 直接返回 `estimatedTotalPages()`，inactive partial 不再用 watermark）+ 必须修 4（`displayTotalPages` exact 条件改为 `!building && !isPartial`；`GO_TO_PERCENT` 初始值改用 `liveTotalPages`）。
+- `c44a9f44`（dev-4，cherry-pick `635efe3f`）：建议修 5（`Section::loadPage` 用 `validAttempt`——有效尝试失败也 rearm、越界不 rearm；`renderContents` 释放页后新增 rearm 重试）+ 建议修 7（`SharedIntervals::adopt` 移除默认 deleter，改为必需参数）+ 测试（rearm 两真实源 + 两个 mutation）。
+- 真机 `fp1`：`abort=0`、渲染 23/24、中位 **1098ms**、`prewarm_fail 2`、`MinFree 4304 / MaxAlloc_min 3188`、无 panic。
+- 仍待办（已派）：裸 `new Page`（`ChapterHtmlSlimParser.cpp:210,742,752,1582,1589`）与 `ImageBlock.cpp:544` 的 throwing `resize`（dev-2）；测试缺口 B2/B3（dev-4）。
