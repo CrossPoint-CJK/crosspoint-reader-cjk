@@ -37,7 +37,10 @@ struct PixelCache {
   int bandStart;    // image-local row index of band buffer row 0
   int flushedRows;  // image-local rows already written to file
   HalFile file;
-  std::string cachePathStr;
+  // Caller-owned cache path copied into a fixed buffer (no std::string growth on the decode
+  // path). Used by abort() to remove a partial file.
+  static constexpr size_t kMaxCachePathLen = 512;
+  char cachePathBuf[kMaxCachePathLen] = {};
   bool ok;
 
   PixelCache()
@@ -60,7 +63,7 @@ struct PixelCache {
 
   // Open the cache file, write the header, and allocate a band buffer big enough
   // to hold the tallest single decode block (maxBlockDstRows output rows).
-  bool begin(const std::string& cachePath, int w, int h, int ox, int oy, int maxBlockDstRows) {
+  bool begin(const char* cachePath, int w, int h, int ox, int oy, int maxBlockDstRows) {
     width = w;
     height = h;
     originX = ox;
@@ -69,6 +72,14 @@ struct PixelCache {
     bandStart = 0;
     flushedRows = 0;
     ok = false;
+
+    const size_t pathLen = cachePath != nullptr ? std::strlen(cachePath) : 0;
+    if (pathLen == 0 || pathLen >= kMaxCachePathLen) {
+      LOG_ERR("IMG", "Cache path invalid or too long (%u bytes)", static_cast<unsigned>(pathLen));
+      return false;
+    }
+    std::strncpy(cachePathBuf, cachePath, kMaxCachePathLen - 1);
+    cachePathBuf[kMaxCachePathLen - 1] = '\0';
 
     int wantRows = maxBlockDstRows + 2;
     if (wantRows < MIN_BAND_ROWS) wantRows = MIN_BAND_ROWS;
@@ -97,22 +108,21 @@ struct PixelCache {
     zeroRow = buffer + (size_t)bandRows * bytesPerRow;
 
     if (!Storage.openFileForWrite("IMG", cachePath, file)) {
-      LOG_ERR("IMG", "Failed to open cache file for writing: %s", cachePath.c_str());
+      LOG_ERR("IMG", "Failed to open cache file for writing: %s", cachePath);
       free(buffer);
       buffer = nullptr;
       return false;
     }
-    cachePathStr = cachePath;
 
     uint16_t w16 = (uint16_t)w;
     uint16_t h16 = (uint16_t)h;
     if (file.write(&w16, 2) != 2 || file.write(&h16, 2) != 2) {
-      LOG_ERR("IMG", "Failed to write cache header: %s", cachePath.c_str());
+      LOG_ERR("IMG", "Failed to write cache header: %s", cachePath);
       abort();
       return false;
     }
 
-    LOG_DBG("IMG", "Cache stream started: %s (%dx%d, band %d rows)", cachePath.c_str(), w, h, bandRows);
+    LOG_DBG("IMG", "Cache stream started: %s (%dx%d, band %d rows)", cachePath, w, h, bandRows);
     ok = true;
     return true;
   }
@@ -157,8 +167,7 @@ struct PixelCache {
       }
     }
     file.close();
-    LOG_DBG("IMG", "Cache written: %s (%dx%d, %d bytes)", cachePathStr.c_str(), width, height,
-            4 + bytesPerRow * height);
+    LOG_DBG("IMG", "Cache written: %s (%dx%d, %d bytes)", cachePathBuf, width, height, 4 + bytesPerRow * height);
     ok = false;  // file handed off; nothing left to clean up
     return true;
   }
@@ -166,8 +175,8 @@ struct PixelCache {
   // Drop a partial/failed cache so a later decode re-creates it cleanly.
   void abort() {
     if (file.isOpen()) file.close();
-    if (!cachePathStr.empty()) {
-      Storage.remove(cachePathStr.c_str());
+    if (cachePathBuf[0] != '\0') {
+      Storage.remove(cachePathBuf);
     }
     ok = false;
   }

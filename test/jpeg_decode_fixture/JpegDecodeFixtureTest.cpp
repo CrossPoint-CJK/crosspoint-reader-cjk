@@ -42,7 +42,7 @@ bool decode(JpegToFramebufferConverter& converter, GfxRenderer& renderer, const 
   config.maxHeight = GfxRenderer::kLogicalHeight - 72;
   config.useGrayscale = true;
   config.useDithering = true;
-  config.cachePath = cachePath;
+  config.cachePath = cachePath.c_str();
   return converter.decodeToFramebuffer(path.c_str(), renderer, config);
 }
 

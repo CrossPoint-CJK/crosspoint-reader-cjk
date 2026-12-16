@@ -456,7 +456,8 @@ static uint8_t* allocChunkBuffer(const size_t preferred, size_t& actual) {
 }
 
 bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t chunkSize, const bool allowEarlyStop,
-                               const std::function<bool()>& cancelFn) {
+                               const std::function<bool()>& cancelFn, bool* outOfMemory) {
+  if (outOfMemory != nullptr) *outOfMemory = false;
   const ScopedOpenClose zip{*this};
   if (!zip) return false;
 
@@ -476,6 +477,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
     const auto buffer = allocChunkBuffer(chunkSize, chunk);
     if (!buffer) {
       LOG_ERR("ZIP", "Failed to allocate memory for buffer (any chunk size)");
+      if (outOfMemory != nullptr) *outOfMemory = true;
       return false;
     }
     size_t remaining = inflatedDataSize;
@@ -509,6 +511,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
     auto* fileReadBuffer = allocChunkBuffer(chunkSize, readChunk);
     if (!fileReadBuffer) {
       LOG_ERR("ZIP", "Failed to allocate memory for zip file read buffer");
+      if (outOfMemory != nullptr) *outOfMemory = true;
       return false;
     }
 
@@ -519,6 +522,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
     if (!outputBuffer) {
       LOG_ERR("ZIP", "Failed to allocate memory for output buffer (any chunk size)");
       free(fileReadBuffer);
+      if (outOfMemory != nullptr) *outOfMemory = true;
       return false;
     }
     const size_t chunk = readChunk < outChunk ? readChunk : outChunk;
@@ -534,6 +538,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
       LOG_ERR("ZIP", "Failed to init inflate stream");
       free(outputBuffer);
       free(fileReadBuffer);
+      if (outOfMemory != nullptr) *outOfMemory = true;
       return false;
     }
     inflate.setFill(zipFillCallback, &ctx);

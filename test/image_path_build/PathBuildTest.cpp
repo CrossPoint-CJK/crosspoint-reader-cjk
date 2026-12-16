@@ -71,27 +71,50 @@ int main() {
 
   // A legal 550-byte URI resolves in the parser-sized buffers (the old 512 B cap rejected it).
   {
-    char contentBase[1024];
-    size_t contentBaseLen = 0;
-    require(FsHelpers::appendPath(contentBase, sizeof(contentBase), contentBaseLen, "OEBPS/"),
-            "long content base must fit");
-    char combined[1024];
-    size_t combinedLen = 0;
-    require(FsHelpers::appendPath(combined, sizeof(combined), combinedLen, contentBase), "long base append");
-    // 550 bytes of path, ending in an extension.
-    for (int i = 0; i < 545; ++i) {
-      require(FsHelpers::appendPath(combined, sizeof(combined), combinedLen, "a"), "long path append");
-    }
-    require(FsHelpers::appendPath(combined, sizeof(combined), combinedLen, ".png"), "long ext append");
-    char decoded[1024];
-    size_t decodedLen = 0;
     char resolved[1024];
     size_t resolvedLen = 0;
-    const bool ok = FsHelpers::decodeUriEscapesTo(combined, combinedLen, decoded, sizeof(decoded), decodedLen) &&
-                    FsHelpers::normalisePathTo(decoded, decodedLen, resolved, sizeof(resolved) - 1, resolvedLen);
+    char src[600];
+    size_t srcLen = 0;
+    for (int i = 0; i < 545; ++i) {
+      require(FsHelpers::appendPath(src, sizeof(src), srcLen, "a"), "long path append");
+    }
+    require(FsHelpers::appendPath(src, sizeof(src), srcLen, ".png"), "long ext append");
+    const bool ok = FsHelpers::resolveImagePath("OEBPS/", 6, src, srcLen, resolved, sizeof(resolved) - 1, resolvedLen);
     resolved[resolvedLen] = '\0';
     require(ok, "a 550-byte URI must resolve in 1 KiB buffers");
-    require(resolvedLen == combinedLen, "the long URI must be preserved, not truncated");
+    require(resolvedLen == 6 + srcLen, "the long URI must be preserved, not truncated");
+  }
+
+  // A long raw URI whose normalised form is short (many ".." components) must resolve: the
+  // old code capped the raw at the buffer size before normalising.
+  {
+    char raw[2048];
+    size_t rawLen = 0;
+    require(FsHelpers::appendPath(raw, sizeof(raw), rawLen, "OPS/"), "raw base append");
+    for (int i = 0; i < 220; ++i) {
+      require(FsHelpers::appendPath(raw, sizeof(raw), rawLen, "x/../"), "raw .. append");
+    }
+    require(FsHelpers::appendPath(raw, sizeof(raw), rawLen, "a.jpg"), "raw tail append");
+    require(rawLen > 1024, "the raw URI must exceed the 1 KiB buffer");
+    char resolved[1024];
+    size_t resolvedLen = 0;
+    const bool ok = FsHelpers::resolveImagePath(raw, rawLen, "", 0, resolved, sizeof(resolved) - 1, resolvedLen);
+    resolved[resolvedLen] = '\0';
+    require(ok, "a long raw URI must resolve");
+    require(std::strcmp(resolved, "OPS/a.jpg") == 0, "the long raw URI must normalise to the short path");
+  }
+
+  // The output cap is exact: filling it succeeds with outLen == cap, one more fails and
+  // leaves outLen at 0 (so a caller cannot write a terminator past the buffer).
+  {
+    char resolved[8];
+    size_t resolvedLen = 123;
+    require(FsHelpers::resolveImagePath("", 0, "abcdefgh", 8, resolved, 8, resolvedLen), "exact fit must succeed");
+    require(resolvedLen == 8, "exact fit must fill the cap");
+    resolvedLen = 123;
+    require(!FsHelpers::resolveImagePath("", 0, "abcdefghi", 9, resolved, 8, resolvedLen),
+            "one past the cap must fail");
+    require(resolvedLen == 0, "a refused resolve must reset the length");
   }
 
   // Empty src leaves just the content base.

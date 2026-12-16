@@ -74,7 +74,7 @@ class ZipFile {
   // stop (returns true) instead of a write failure — used by header probes
   // that only need the first bytes of an entry.
   bool readFileToStream(const char* filename, Print& out, size_t chunkSize, bool allowEarlyStop = false,
-                        const std::function<bool()>& cancelFn = nullptr);
+                        const std::function<bool()>& cancelFn = nullptr, bool* outOfMemory = nullptr);
 
   template <typename F>
   bool enumerateFilePaths(F&& callback) {

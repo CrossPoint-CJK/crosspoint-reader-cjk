@@ -35,13 +35,16 @@ bool ImageBlock::imageExists() const { return Storage.exists(imagePath); }
 
 namespace {
 
-std::string getCachePath(const char* imagePath) {
-  // Replace extension with .pxc (pixel cache)
+// Builds "<imagePath without extension>.pxc" into `out` without a std::string. False when it
+// does not fit.
+bool makeCachePath(const char* imagePath, char* out, const size_t outCap, size_t& outLen) {
   const char* dotPos = std::strrchr(imagePath, '.');
-  if (dotPos != nullptr) {
-    return std::string(imagePath, static_cast<size_t>(dotPos - imagePath)) + ".pxc";
-  }
-  return std::string(imagePath) + ".pxc";
+  const size_t stem = dotPos != nullptr ? static_cast<size_t>(dotPos - imagePath) : std::strlen(imagePath);
+  if (stem + 4 > outCap) return false;
+  std::memcpy(out, imagePath, stem);
+  std::memcpy(out + stem, ".pxc", 4);
+  outLen = stem + 4;
+  return true;
 }
 
 bool readValidCacheHeader(HalFile& cacheFile, const int expectedWidth, const int expectedHeight, uint16_t& cachedWidth,
@@ -204,8 +207,8 @@ bool renderRowsFromPxcSlot(GfxRenderer& renderer, int x, int y, const PageRender
   return true;
 }
 
-bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x, int y, int expectedWidth,
-                     int expectedHeight, const PageRenderCancellation* cancellation) {
+bool renderFromCache(GfxRenderer& renderer, const char* cachePath, int x, int y, int expectedWidth, int expectedHeight,
+                     const PageRenderCancellation* cancellation) {
   // A later pass of the same page render: the payload is already in RAM, skip
   // the file entirely.
   const uint64_t cacheHash = imagePathHash(cachePath);
@@ -220,7 +223,7 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
 
   uint16_t cachedWidth, cachedHeight;
   if (!readValidCacheHeader(cacheFile, expectedWidth, expectedHeight, cachedWidth, cachedHeight)) {
-    LOG_ERR("IMG", "Invalid image cache: %s", cachePath.c_str());
+    LOG_ERR("IMG", "Invalid image cache: %s", cachePath);
     return false;
   }
 
@@ -228,7 +231,7 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
   expectedWidth = cachedWidth;
   expectedHeight = cachedHeight;
 
-  LOG_DBG("IMG", "Loading from cache: %s (%dx%d)", cachePath.c_str(), cachedWidth, cachedHeight);
+  LOG_DBG("IMG", "Loading from cache: %s (%dx%d)", cachePath, cachedWidth, cachedHeight);
 
   const int bytesPerRow = (cachedWidth + 3) / 4;  // 2 bits per pixel, 4 pixels per byte
 
@@ -317,7 +320,12 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
 }  // namespace
 
 bool ImageBlock::hasValidCache() const {
-  const auto cachePath = getCachePath(imagePath);
+  char cachePath[kMaxPathLen + 4];
+  size_t cachePathLen = 0;
+  if (!makeCachePath(imagePath, cachePath, sizeof(cachePath) - 1, cachePathLen)) {
+    return false;
+  }
+  cachePath[cachePathLen] = '\0';
   HalFile cacheFile;
   if (!Storage.openFileForRead("IMG", cachePath, cacheFile)) {
     return false;
@@ -409,7 +417,10 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   }
 
   // Try to render from cache first
-  std::string cachePath = getCachePath(imagePath);
+  char cachePath[kMaxPathLen + 4];
+  size_t cachePathLen = 0;
+  makeCachePath(imagePath, cachePath, sizeof(cachePath) - 1, cachePathLen);
+  cachePath[cachePathLen] = '\0';
   if (renderFromCache(renderer, cachePath, x, y, width, height, cancellation)) {
     clearRememberedImageFailure(imagePath);
     return true;  // Successfully rendered from cache
@@ -577,7 +588,9 @@ bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block, PageElementAr
     LOG_ERR("IMG", "Deserialization failed: truncated source path length");
     return false;
   }
-  if (srcLen + 1 > PageElementArena::kBlockBytes) {
+  if (srcLen >= PageElementArena::kBlockBytes) {
+    // Compare the length itself, not srcLen + 1: UINT32_MAX + 1 wraps to 0 and would let a
+    // corrupt cache reserve zero bytes while still reading the full length.
     LOG_ERR("IMG", "Deserialization failed: source path length %u too large", static_cast<unsigned>(srcLen));
     return false;
   }

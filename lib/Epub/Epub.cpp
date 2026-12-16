@@ -808,12 +808,13 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
 }
 
 bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, const size_t chunkSize,
-                                    const bool allowEarlyStop, const std::function<bool()>& cancelFn) const {
-  return readItemContentsToStream(itemHref.c_str(), out, chunkSize, allowEarlyStop, cancelFn);
+                                    const bool allowEarlyStop, const std::function<bool()>& cancelFn,
+                                    bool* outOfMemory) const {
+  return readItemContentsToStream(itemHref.c_str(), out, chunkSize, allowEarlyStop, cancelFn, outOfMemory);
 }
 
 bool Epub::readItemContentsToStream(const char* itemHref, Print& out, const size_t chunkSize, const bool allowEarlyStop,
-                                    const std::function<bool()>& cancelFn) const {
+                                    const std::function<bool()>& cancelFn, bool* outOfMemory) const {
   if (itemHref == nullptr || itemHref[0] == '\0') {
     LOG_DBG("EBP", "Failed to read item, empty href");
     return false;
@@ -828,10 +829,14 @@ bool Epub::readItemContentsToStream(const char* itemHref, Print& out, const size
     return false;
   }
   path[len] = '\0';
-  return ZipFile(filepath).readFileToStream(path, out, chunkSize, allowEarlyStop, cancelFn);
+  return ZipFile(filepath).readFileToStream(path, out, chunkSize, allowEarlyStop, cancelFn, outOfMemory);
 }
 
 bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath) const {
+  return extractItemToFile(itemHref.c_str(), destPath.c_str());
+}
+
+bool Epub::extractItemToFile(const char* itemHref, const char* destPath) const {
   HalFile out;
   if (!Storage.openFileForWrite("EBP", destPath, out)) {
     return false;
@@ -840,7 +845,7 @@ bool Epub::extractItemToFile(const std::string& itemHref, const std::string& des
   out.flush();
   out.close();
   if (!ok) {
-    Storage.remove(destPath.c_str());
+    Storage.remove(destPath);
   }
   return ok;
 }

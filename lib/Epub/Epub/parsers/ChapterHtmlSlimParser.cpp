@@ -204,11 +204,12 @@ void ChapterHtmlSlimParser::updateEffectiveInlineStyle() {
 }
 
 void ChapterHtmlSlimParser::flushPendingAnchor() {
-  if (pendingAnchorId.empty()) return;
+  if (pendingAnchorIdLen == 0) return;
+  const std::string_view anchorName = pendingAnchorView();
 
   // If the pending anchor is a TOC chapter boundary, force a page break after the previous
   // block is flushed so the chapter starts on a fresh page.
-  if (std::find(tocAnchors.begin(), tocAnchors.end(), pendingAnchorId) != tocAnchors.end()) {
+  if (std::find(tocAnchors.begin(), tocAnchors.end(), anchorName) != tocAnchors.end()) {
     if (currentPage && !currentPage->elements.empty()) {
       completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
       completedPageCount++;
@@ -217,11 +218,10 @@ void ChapterHtmlSlimParser::flushPendingAnchor() {
   }
 
   // Record deferred anchor after previous block is flushed (and any TOC page break)
-  if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
+  if (!anchorData.add(anchorName, static_cast<uint16_t>(completedPageCount))) {
     LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
   }
-  pendingAnchorId.clear();
-  pendingAnchorId.clear();
+  pendingAnchorIdLen = 0;
 }
 
 // flush the contents of partWordBuffer to currentTextBlock
@@ -296,8 +296,17 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle) {
   // If the pending anchor is a TOC chapter boundary, force a page break after the previous
   // block is flushed so the chapter starts on a fresh page.
   flushPendingAnchor();
-  currentTextBlock.reset(
-      new ParsedText(extraParagraphSpacing, hyphenationEnabled, focusReadingEnabled, blockStyle, firstLineIndent));
+  // nothrow: a plain new aborts the -fno-exceptions build when the block cannot be allocated;
+  // a failed block fails the build instead.
+  currentTextBlock = makeUniqueNoThrow<ParsedText>(extraParagraphSpacing, hyphenationEnabled, focusReadingEnabled,
+                                                   blockStyle, firstLineIndent);
+  if (!currentTextBlock) {
+    pageBuildFailed_ = true;
+    LOG_ERR("EHP", "OOM: ParsedText alloc free=%u max=%u",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return;
+  }
   wordsExtractedInBlock = 0;
   listItemBulletOnly = false;
 }
@@ -347,14 +356,13 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   }
   currentPageNextY = static_cast<int16_t>(currentPageNextY + ruleThickness + bottomSpacing);
 
-  if (!pendingAnchorId.empty()) {
-    if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
+  if (pendingAnchorIdLen > 0) {
+    if (!anchorData.add(pendingAnchorView(), static_cast<uint16_t>(completedPageCount))) {
       LOG_ERR("EHP", "Could not store anchor (heap) free=%u max=%u; anchor dropped",
               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     }
-    pendingAnchorId.clear();
-    pendingAnchorId.clear();
+    pendingAnchorIdLen = 0;
   }
 }
 
@@ -402,10 +410,17 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
           // never trigger startNewTextBlock, so fn1 gets silently overwritten. That leaves
           // fn1 missing from the anchor map -> getPageForAnchor returns nullopt -> reader
           // lands at page 0 (section start) instead of the footnote.
-          if (!self->pendingAnchorId.empty()) {
+          if (self->pendingAnchorIdLen > 0) {
             self->flushPendingAnchor();
           }
-          self->pendingAnchorId = idValue;
+          const size_t idLen = std::strlen(idValue);
+          if (idLen < kMaxAnchorIdLen) {
+            std::memcpy(self->pendingAnchorId, idValue, idLen);
+            self->pendingAnchorIdLen = static_cast<uint16_t>(idLen);
+          } else {
+            LOG_ERR("EHP", "Anchor id too long (%u bytes); dropped", static_cast<unsigned>(idLen));
+            self->pendingAnchorIdLen = 0;
+          }
         }
       } else if (strcmp(atts[i], "dir") == 0) {
         dirAttr = atts[i + 1];
@@ -563,11 +578,13 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
           size_t pathALen = 0;
           char pathB[kImagePathCap];
           size_t pathBLen = 0;
-          const bool resolvedOk = FsHelpers::appendPath(pathA, sizeof(pathA), pathALen, self->contentBase) &&
-                                  FsHelpers::appendPath(pathA, sizeof(pathA), pathALen, src) &&
-                                  FsHelpers::decodeUriEscapesTo(pathA, pathALen, pathB, sizeof(pathB), pathBLen) &&
-                                  FsHelpers::normalisePathTo(pathB, pathBLen, pathA, sizeof(pathA) - 1, pathALen);
-          pathA[pathALen] = '\0';
+          // One streaming pass decodes and normalises base + src, so a long raw URI is not
+          // capped by a raw buffer (the old path rejected a legal 1034-byte href whose
+          // normalised form is short).
+          const bool resolvedOk =
+              FsHelpers::resolveImagePath(self->contentBase.data(), self->contentBase.size(), src.data(), src.size(),
+                                          pathA, sizeof(pathA) - 1, pathALen);
+          if (resolvedOk) pathA[pathALen] = '\0';
           const char* resolved = pathA;
           const size_t resolvedLen = pathALen;
 
@@ -583,10 +600,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
             const std::string_view ext = dot == std::string_view::npos ? std::string_view() : resolvedView.substr(dot);
 
             pathBLen = 0;
-            const bool cachedOk = FsHelpers::appendPath(pathB, sizeof(pathB), pathBLen, self->imageBasePath) &&
-                                  FsHelpers::appendUnsigned(pathB, sizeof(pathB), pathBLen, self->imageCounter++) &&
-                                  FsHelpers::appendPath(pathB, sizeof(pathB), pathBLen, ext);
-            pathB[pathBLen] = '\0';
+            // Reserve the terminator: the cap is sizeof - 1, so a full path still has room for
+            // the NUL and the write below can never land past the buffer.
+            const bool cachedOk = FsHelpers::appendPath(pathB, sizeof(pathB) - 1, pathBLen, self->imageBasePath) &&
+                                  FsHelpers::appendUnsigned(pathB, sizeof(pathB) - 1, pathBLen, self->imageCounter++) &&
+                                  FsHelpers::appendPath(pathB, sizeof(pathB) - 1, pathBLen, ext);
+            if (cachedOk) pathB[pathBLen] = '\0';
             const char* cached = pathB;
             const size_t cachedLen = pathBLen;
 
@@ -602,7 +621,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
               // image-heavy chapter from stalling for seconds per image.
               ImageDimensions dims = {0, 0};
               ImageDimsProbe headerProbe;
-              self->epub->readItemContentsToStream(resolved, headerProbe, 1024, /*allowEarlyStop=*/true);
+              // Distinguish a real resource failure (decoder / read buffer / inflate OOM) from a
+              // bad image: only the former must fail the build so the section is retried.
+              bool probeOom = false;
+              self->epub->readItemContentsToStream(resolved, headerProbe, 1024, /*allowEarlyStop=*/true, nullptr,
+                                                   &probeOom);
               bool gotDimensions = headerProbe.getDimensions(dims);
 
               if (!gotDimensions) {
@@ -615,20 +638,27 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 }
                 HalFile cachedImageFile;
                 bool extractSuccess = false;
+                bool extractOom = false;
                 if (Storage.openFileForWrite("EHP", cached, cachedImageFile)) {
-                  extractSuccess = self->epub->readItemContentsToStream(resolved, cachedImageFile, 4096);
+                  extractSuccess = self->epub->readItemContentsToStream(resolved, cachedImageFile, 4096, false, nullptr,
+                                                                        &extractOom);
                   cachedImageFile.flush();
                   cachedImageFile.close();
                 }
+                probeOom = probeOom || extractOom;
                 if (extractSuccess) {
                   // Retry to absorb SD-card sync latency on slow cards, and to close
                   // the silent-drop bug where a single getDimensions failure was fatal.
-                  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(cached);
+                  bool decoderOom = false;
+                  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(cached, &decoderOom);
+                  probeOom = probeOom || decoderOom;
                   for (int attempt = 0; attempt < 3 && !gotDimensions; attempt++) {
                     if (attempt > 0) {
                       delay(50);  // Give a slow SD card time to finish syncing before retrying
                     }
-                    gotDimensions = decoder && decoder->getDimensions(cached, dims);
+                    bool dimsOom = false;
+                    gotDimensions = decoder && decoder->getDimensions(cached, dims, &dimsOom);
+                    probeOom = probeOom || dimsOom;
                   }
                 } else {
                   LOG_ERR("EHP", "Failed to extract image");
@@ -854,12 +884,19 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
                 self->depth += 1;
                 return;
+              } else if (probeOom) {
+                // A real resource failure (decoder / read buffer / inflate OOM) is not a bad
+                // image: fail the build so the section is retried instead of committed without
+                // the image.
+                LOG_ERR("EHP", "Image probe OOM; failing the build free=%u max=%u",
+                        static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                        static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+                self->parseErrorReason_ = ParseErrorReason::ImageOom;
+                self->pageBuildFailed_ = true;
+                Storage.remove(cached);
               } else {
-                // A supported image that could not be probed would leave the page without it;
-                // fail the build so the section is not committed as a cache missing the image.
-                // A bad or missing image (or a low-heap probe failure) is a per-image
-                // degradation: fall back to the alt text / skip rather than failing the whole
-                // section build.
+                // A bad or missing image: fall back to the alt text / skip instead of failing
+                // the whole section.
                 LOG_ERR("EHP", "Failed to get image dimensions");
                 Storage.remove(cached);
               }
@@ -868,27 +905,20 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         }
       }
 
-      // Fallback to alt text if image processing fails
+      // Fallback to alt text if image processing fails. The label is streamed through
+      // characterData (which wraps), so a long alt is not dropped by a fixed buffer.
       if (!alt.empty()) {
-        // Build the label in a fixed buffer: `"[Image: " + alt` would build std::strings.
-        char altText[kImagePathCap];
-        size_t altLen = 0;
-        const bool altOk = FsHelpers::appendPath(altText, sizeof(altText), altLen, "[Image: ") &&
-                           FsHelpers::appendPath(altText, sizeof(altText), altLen, alt) &&
-                           FsHelpers::appendPath(altText, sizeof(altText), altLen, "]");
-        if (altOk) {
-          self->startNewTextBlock(self->blockStyleStack.back()
-                                      .getCombinedBlockStyle(centeredBlockStyle, BlockStyle::CombineAxis::Horizontal)
-                                      .withoutBottom());
-          self->italicUntilDepth = std::min(self->italicUntilDepth, self->depth);
-          self->depth += 1;
-          self->characterData(userData, altText, static_cast<int>(altLen));
-          // Skip any child content (skip until parent as we pre-advanced depth above)
-          self->skipUntilDepth = self->depth - 1;
-          return;
-        }
-        // The alt label did not fit the buffer: report it instead of dropping it silently.
-        LOG_ERR("EHP", "Alt text too long (%u bytes), image skipped", static_cast<unsigned>(alt.size()));
+        self->startNewTextBlock(self->blockStyleStack.back()
+                                    .getCombinedBlockStyle(centeredBlockStyle, BlockStyle::CombineAxis::Horizontal)
+                                    .withoutBottom());
+        self->italicUntilDepth = std::min(self->italicUntilDepth, self->depth);
+        self->depth += 1;
+        self->characterData(userData, "[Image: ", 8);
+        self->characterData(userData, alt.data(), static_cast<int>(alt.size()));
+        self->characterData(userData, "]", 1);
+        // Skip any child content (skip until parent as we pre-advanced depth above)
+        self->skipUntilDepth = self->depth - 1;
+        return;
       }
 
       // No alt text, skip
@@ -1589,11 +1619,11 @@ bool ChapterHtmlSlimParser::finishParse() {
       LOG_ERR("EHP", "Page build failed at EOF; refusing to commit the last page");
       return false;
     }
-    if (!pendingAnchorId.empty()) {
-      if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
+    if (pendingAnchorIdLen > 0) {
+      if (!anchorData.add(pendingAnchorView(), static_cast<uint16_t>(completedPageCount))) {
         LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
       }
-      pendingAnchorId.clear();
+      pendingAnchorIdLen = 0;
     }
     completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
     completedPageCount++;

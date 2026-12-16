@@ -15,7 +15,8 @@
 std::unique_ptr<JpegToFramebufferConverter> ImageDecoderFactory::jpegDecoder = nullptr;
 std::unique_ptr<PngToFramebufferConverter> ImageDecoderFactory::pngDecoder = nullptr;
 
-ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const char* imagePath) {
+ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const char* imagePath, bool* outOfMemory) {
+  if (outOfMemory != nullptr) *outOfMemory = false;
   // The extension is parsed into a stack buffer: building a std::string here was a throwing
   // allocation on the image render path.
   char ext[8] = {};
@@ -37,6 +38,7 @@ ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const char* imagePath
         LOG_ERR("DEC", "OOM: JPEG decoder alloc free=%u max=%u",
                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        if (outOfMemory != nullptr) *outOfMemory = true;
         return nullptr;
       }
     }
@@ -48,6 +50,7 @@ ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const char* imagePath
         LOG_ERR("DEC", "OOM: PNG decoder alloc free=%u max=%u",
                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+        if (outOfMemory != nullptr) *outOfMemory = true;
         return nullptr;
       }
     }

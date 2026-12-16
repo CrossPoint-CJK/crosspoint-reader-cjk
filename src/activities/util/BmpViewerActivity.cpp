@@ -194,7 +194,7 @@ void BmpViewerActivity::onEnter() {
   config.useDithering = true;
   config.performanceMode = false;
   config.useExactDimensions = true;
-  config.cachePath.clear();
+  config.cachePath = nullptr;
 
   renderer.clearScreen();
   renderer.beginImageRender();

@@ -298,16 +298,19 @@ int pngDrawCallback(PNGDRAW* pDraw) {
 
 size_t PngToFramebufferConverter::requiredHeapBytes() const { return MIN_FREE_HEAP_FOR_PNG; }
 
-bool PngToFramebufferConverter::getDimensionsStatic(const char* imagePath, ImageDimensions& out) {
+bool PngToFramebufferConverter::getDimensionsStatic(const char* imagePath, ImageDimensions& out, bool* outOfMemory) {
+  if (outOfMemory != nullptr) *outOfMemory = false;
   size_t freeHeap = ESP.getFreeHeap();
   if (freeHeap < MIN_FREE_HEAP_FOR_PNG) {
     LOG_ERR("PNG", "Not enough heap for PNG decoder (%u free, need %u)", freeHeap, MIN_FREE_HEAP_FOR_PNG);
+    if (outOfMemory != nullptr) *outOfMemory = true;
     return false;
   }
 
   std::unique_ptr<PNG> png(new (std::nothrow) PNG());
   if (!png) {
     LOG_ERR("PNG", "Failed to allocate PNG decoder for dimensions");
+    if (outOfMemory != nullptr) *outOfMemory = true;
     return false;
   }
 
@@ -426,7 +429,7 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const char* imagePath, GfxRe
   // unlike the old full-image buffer it neither competes with the ~44KB decoder
   // nor forces larger images to skip caching - which previously meant a full
   // re-decode on every one of an image page's ~14 render passes.
-  ctx.caching = !config.cachePath.empty();
+  ctx.caching = config.cachePath != nullptr && config.cachePath[0] != '\0';
   if (ctx.caching) {
     if (!ctx.cache.begin(config.cachePath, ctx.dstWidth, ctx.dstHeight, config.x, config.y, 1)) {
       LOG_ERR("PNG", "Failed to start cache stream, continuing without caching");

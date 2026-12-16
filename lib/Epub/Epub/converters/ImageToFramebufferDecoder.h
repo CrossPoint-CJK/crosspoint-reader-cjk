@@ -20,7 +20,9 @@ struct RenderConfig {
   bool useDithering = true;
   bool performanceMode = false;
   bool useExactDimensions = false;  // If true, use maxWidth/maxHeight as exact output size (no recalculation)
-  std::string cachePath;            // If non-empty, decoder will write pixel cache to this path
+  // Caller-owned C string (nullptr/empty = no cache). A std::string here would be a throwing
+  // allocation on the decode path.
+  const char* cachePath = nullptr;
   const PageRenderCancellation* cancellation = nullptr;
 };
 
@@ -32,7 +34,7 @@ class ImageToFramebufferDecoder {
   // std::string here would be a throwing allocation under -fno-exceptions.
   virtual bool decodeToFramebuffer(const char* imagePath, GfxRenderer& renderer, const RenderConfig& config) = 0;
 
-  virtual bool getDimensions(const char* imagePath, ImageDimensions& dims) const = 0;
+  virtual bool getDimensions(const char* imagePath, ImageDimensions& dims, bool* outOfMemory = nullptr) const = 0;
 
   virtual const char* getFormatName() const = 0;
 

@@ -367,17 +367,20 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
 
 size_t JpegToFramebufferConverter::requiredHeapBytes() const { return JPEG_DECODE_MIN_BLOCK_BYTES; }
 
-bool JpegToFramebufferConverter::getDimensionsStatic(const char* imagePath, ImageDimensions& out) {
+bool JpegToFramebufferConverter::getDimensionsStatic(const char* imagePath, ImageDimensions& out, bool* outOfMemory) {
+  if (outOfMemory != nullptr) *outOfMemory = false;
   if (!jpegHeapAllowsDecode()) {
     LOG_ERR("JPG", "Not enough heap for JPEG decoder (maxAlloc=%u need=%u)",
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
             static_cast<unsigned>(JPEG_DECODE_MIN_BLOCK_BYTES));
+    if (outOfMemory != nullptr) *outOfMemory = true;
     return false;
   }
 
   std::unique_ptr<JPEGDEC> jpeg(new (std::nothrow) JPEGDEC());
   if (!jpeg) {
     LOG_ERR("JPG", "Failed to allocate JPEG decoder for dimensions");
+    if (outOfMemory != nullptr) *outOfMemory = true;
     return false;
   }
 
@@ -498,7 +501,7 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const char* imagePath, GfxR
   // Start streaming the pixel cache to disk. The band only needs to hold the
   // tallest single decode block: a JPEGDEC MCU cell is at most 16 scaled-source
   // rows tall, which our fine scale maps to this many output rows.
-  ctx.caching = !config.cachePath.empty();
+  ctx.caching = config.cachePath != nullptr && config.cachePath[0] != '\0';
   if (ctx.caching) {
     const int maxBlockDstRows = (int)(((int64_t)16 * ctx.fineScaleFPY) >> FP_SHIFT) + 2;
     if (!ctx.cache.begin(config.cachePath, destWidth, destHeight, config.x, config.y, maxBlockDstRows)) {

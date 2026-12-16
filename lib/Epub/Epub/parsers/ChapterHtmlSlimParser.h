@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../AnchorTable.h"
@@ -97,7 +98,12 @@ class ChapterHtmlSlimParser {
   // Anchor-to-page mapping: tracks which page each HTML id attribute lands on
   int completedPageCount = 0;
   AnchorTable anchorData;
-  std::string pendingAnchorId;          // deferred until after previous text block is flushed
+  // Deferred anchor id. A fixed buffer (not std::string) so a long id attribute cannot reach
+  // the throwing operator new; an id that does not fit is dropped with a log.
+  static constexpr size_t kMaxAnchorIdLen = 256;
+  char pendingAnchorId[kMaxAnchorIdLen] = {};
+  uint16_t pendingAnchorIdLen = 0;
+  std::string_view pendingAnchorView() const { return {pendingAnchorId, pendingAnchorIdLen}; }
   std::vector<std::string> tocAnchors;  // the list of anchors that are TOC chapter boundaries
   uint16_t xpathParagraphIndex = 0;
   uint16_t xpathListItemIndex = 0;

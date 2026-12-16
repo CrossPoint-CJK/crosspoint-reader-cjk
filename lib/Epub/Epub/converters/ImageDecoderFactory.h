@@ -10,8 +10,9 @@ class PngToFramebufferConverter;
 
 class ImageDecoderFactory {
  public:
-  // Returns non-owning pointer - factory owns the decoder lifetime
-  static ImageToFramebufferDecoder* getDecoder(const char* imagePath);
+  // Returns non-owning pointer - factory owns the decoder lifetime. `outOfMemory` (optional)
+  // distinguishes a resource failure from an unsupported format: null + true means OOM.
+  static ImageToFramebufferDecoder* getDecoder(const char* imagePath, bool* outOfMemory = nullptr);
   static bool isFormatSupported(const char* imagePath);
 
  private:
