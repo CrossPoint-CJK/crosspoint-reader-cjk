@@ -936,3 +936,8 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - 新增断词路径断行表注入（rejectBlock=6）与 dp/ans 注入（rejectBlock=16）。
 - **Lead 独立复核其自检表，结果逐条一致**：`713 rc=0 NOT COVERED`；`745/785/881/963 rc=1 COVERED`。此前我发现的 963 缺口已补上。
 - `713`（`extractLine` 返回 false 后置位）未覆盖，原因是夹具 `TextBlock` 为空实现。已授权在**仅测试夹具侧**使其可失败（禁止在 `lib/Epub/` 加任何测试钩子），并要求反证。
+
+## 713 覆盖完成（2026-12-16，dev-3 `965bc102`）
+
+- 仅测试夹具新增 `g_refuseTextBlockAllocation`（夹具 `operator new` 在 `size == sizeof(TextBlock)` 时拒绝），使**真实** `extractLine` 自然返回 false；生产代码零改动（已核实 `git show --name-only` 无 `lib/` 文件）。
+- **Lead 独立复核全部 5 个站点，5/5 COVERED**：去掉 713/745/785/881/963 任一处 `lineDropped_ = true` 均 `rc=1` FAIL。
