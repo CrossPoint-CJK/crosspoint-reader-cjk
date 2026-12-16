@@ -820,3 +820,9 @@ Panic reason: abort() at PC 0x421ca417
   estimated=98 real=3  shown=40
   ```
   `estimated` 从 40 涨到 98、`real` 从 1 涨到 6，**`shown` 恒为 40**。
+
+## 提交作者问题（2026-12-16）
+
+Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了仓库配置，导致 **85 个提交（2026-12-13 ~ 12-16）作者为 `lead <lead@local>`**，全部已推送到 `origin/master`。仓库 config 本身是正确的用户身份 `aber0724 <69146982+aBER0724@users.noreply.github.com>`。
+
+已停止显式覆盖；后续提交一律使用仓库配置的身份。已推送的 85 个是否重写作者（需 force-push）等待用户决定。
