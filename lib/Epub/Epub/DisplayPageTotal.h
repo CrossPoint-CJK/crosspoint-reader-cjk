@@ -20,15 +20,12 @@ class DisplayPageTotal {
       frozen_ = false;
     }
     if (!frozen_) {
-      // First value for this section: the estimate while building, the exact count once
-      // the build is done.
+      // First value for this section: the estimate while building, the exact count when
+      // the section is already complete. After this the number never changes for this
+      // spine - not when the build finishes, not when a larger exact count appears. The
+      // user asked for a stable denominator over an accurate one that moves while reading.
       shown_ = building ? estimated : realCount;
       frozen_ = true;
-    } else if (!building) {
-      // Once the build is done the exact count is authoritative - even when it is smaller
-      // than the estimate we showed, because a stale larger number is simply wrong. After
-      // that, `building` flipping back to true (extension build) changes nothing.
-      shown_ = realCount;
     }
     return shown_;
   }
