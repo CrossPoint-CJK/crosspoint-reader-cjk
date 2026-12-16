@@ -35,6 +35,10 @@ static int g_refuseAtBlock = -1;
 static int g_blockIndex = 0;
 static bool g_lineDropped = false;
 
+// Heap starvation: a byte budget for allocations made while the layout runs. Real
+// allocation failures through the production path, no size/index hooks.
+static long g_heapBudgetBytes = -1;
+
 static bool refuseThisBlock() {
   const bool refuse = g_refuseNextBlock || g_blockIndex == g_refuseAtBlock;
   if (g_refuseNextBlock) g_refuseNextBlock = false;
@@ -44,6 +48,13 @@ static bool refuseThisBlock() {
 }
 
 void* operator new(const size_t size) {
+  if (g_heapBudgetBytes >= 0) {
+    if (static_cast<long>(size) > g_heapBudgetBytes) {
+      ++g_refusedBlocks;
+      return nullptr;
+    }
+    g_heapBudgetBytes -= static_cast<long>(size);
+  }
   if (size == 512 && refuseThisBlock()) return nullptr;
   void* pointer = std::malloc(size ? size : 1);
   if (!pointer) std::abort();
@@ -51,6 +62,13 @@ void* operator new(const size_t size) {
 }
 void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept {
+  if (g_heapBudgetBytes >= 0) {
+    if (static_cast<long>(size) > g_heapBudgetBytes) {
+      ++g_refusedBlocks;
+      return nullptr;
+    }
+    g_heapBudgetBytes -= static_cast<long>(size);
+  }
   if (size == 512 && refuseThisBlock()) return nullptr;
   return std::malloc(size ? size : 1);
 }
@@ -191,6 +209,31 @@ int main() {
   // is what changed the outcome.
   const auto widthAllowed = runLayout(256, /*starveHeap=*/false, /*refuseArenaBlock=*/false);
   require(anySplit(widthAllowed), "the same 256-word layout must split when the width block is available");
+
+  // Heap starvation, two levels. Level 0 starves the very first layout table (the width
+  // table); level 512 lets exactly one 512 B block through, so the width table fits and the
+  // dp table (two blocks) fails. Both are real allocation failures on the production path.
+  struct StarveCase {
+    long budget;
+    const char* what;
+  };
+  const StarveCase cases[] = {{0, "width table"}, {512, "line break table"}};
+  for (const auto& starve : cases) {
+    g_lineWords.clear();
+    g_refusedBlocks = 0;
+    g_blockIndex = 0;
+    ParsedText text(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/false);
+    for (int i = 0; i < 256; ++i) text.addWord(kLong, EpdFontFamily::REGULAR);
+    GfxRenderer renderer;
+    g_heapBudgetBytes = starve.budget;
+    text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
+    g_heapBudgetBytes = -1;
+    std::printf("starve budget=%ld what=%s refused=%d dropped=%d lines=%zu\n", starve.budget, starve.what,
+                g_refusedBlocks, text.lineDropped() ? 1 : 0, g_lineWords.size());
+    require(text.lineDropped(), "a starved layout table must report the layout as failed");
+    require(g_lineWords.empty(), "a starved layout table must not produce a page");
+    require(g_refusedBlocks > 0, "the starvation must actually refuse an allocation");
+  }
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
