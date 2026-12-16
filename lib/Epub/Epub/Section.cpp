@@ -759,7 +759,13 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
 
 bool Section::finalizeBuild() {
   // Flush the trailing page (emits the last page via the completePageFn into the LUT).
-  build_->parser->finishParse();
+  // A refused line at EOF (valid XHTML can leave its last paragraph to this call) must fail
+  // the build, or a page missing text would be committed as a reusable cache.
+  if (!build_->parser->finishParse()) {
+    failBuild(section_build::FailSite::PageWrite);
+    abandonBuild();
+    return false;
+  }
 
   // A section that laid out nothing is either a genuinely empty spine or a build that was
   // degraded to zero (e.g. every layout block refused). Mark it so the on-device log can

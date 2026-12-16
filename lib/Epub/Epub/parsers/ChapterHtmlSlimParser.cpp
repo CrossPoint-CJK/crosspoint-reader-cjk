@@ -742,6 +742,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->currentPage.reset(new Page());
                   if (!self->currentPage) {
                     LOG_ERR("EHP", "Failed to create new page");
+                    self->pageBuildFailed_ = true;
+                    self->skipUntilDepth = self->depth;
+                    self->depth += 1;
                     return;
                   }
                   self->currentPageNextY = 0;
@@ -749,6 +752,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->currentPage.reset(new Page());
                   if (!self->currentPage) {
                     LOG_ERR("EHP", "Failed to create initial page");
+                    self->pageBuildFailed_ = true;
+                    self->skipUntilDepth = self->depth;
+                    self->depth += 1;
                     return;
                   }
                   self->currentPageNextY = 0;
@@ -766,6 +772,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   LOG_ERR("EHP", "OOM: ImageBlock arena free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+                  // Fail the build and keep the XML depth balanced: the matching end tag will
+                  // still arrive, and an unbalanced depth would desynchronise the skip state.
+                  self->pageBuildFailed_ = true;
+                  self->skipUntilDepth = self->depth;
+                  self->depth += 1;
                   return;
                 }
                 ImageBlock* imageBlock = ImageBlock::constructIn(blockMemory, std::move(cachedImagePath),
@@ -780,6 +791,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   LOG_ERR("EHP", "OOM: PageImage arena free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+                  self->pageBuildFailed_ = true;
+                  self->skipUntilDepth = self->depth;
+                  self->depth += 1;
                   return;
                 }
                 auto* pageImage = new (imageMemory) PageImage(imageBlock, xPos, self->currentPageNextY);
@@ -788,6 +802,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   LOG_ERR("EHP", "OOM: page element list free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+                  self->pageBuildFailed_ = true;
+                  self->skipUntilDepth = self->depth;
+                  self->depth += 1;
                   return;
                 }
                 self->currentPageNextY += displayHeight + imageMarginBottom;
@@ -1517,14 +1534,19 @@ bool ChapterHtmlSlimParser::finishParse() {
   }
   parseFile_.close();
 
-  // Process last page if there is still text
+  // Process last page if there is still text. A valid XHTML document can leave its last
+  // paragraph to this call (body/html are not block tags), so this is not a rare path: a
+  // refused line here must fail the build instead of committing a page missing text.
   if (currentTextBlock) {
     makePages();
+    if (pageBuildFailed_ || currentTextBlock->lineDropped()) {
+      LOG_ERR("EHP", "Page build failed at EOF; refusing to commit the last page");
+      return false;
+    }
     if (!pendingAnchorId.empty()) {
       if (!anchorData.add(pendingAnchorId, static_cast<uint16_t>(completedPageCount))) {
         LOG_ERR("EHP", "Could not store anchor (heap); anchor dropped");
       }
-      pendingAnchorId.clear();
       pendingAnchorId.clear();
     }
     completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
