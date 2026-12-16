@@ -51,4 +51,15 @@ if no_mirror == side:
 if "roles.up = kPhysicalLower;" in no_mirror:
     raise SystemExit("mutation self-check: a missing inverted mirror would not be caught")
 
+# The keyboard's side-hint glyphs must follow the resolved roles, not a fixed order.
+keyboard = (root / "src" / "activities" / "util" / "KeyboardEntryActivity.cpp").read_text(encoding="utf-8")
+if 'GUI.drawSideButtonHints(renderer, ">", "<");' in keyboard:
+    raise SystemExit("keyboard side hints are still drawn in a fixed order")
+if "mappedInput.sideUpIsPhysicalUpper()" not in keyboard:
+    raise SystemExit("keyboard side hints do not follow the side role mapping")
+if "upIsTop ? \"<\" : \">\"" not in keyboard:
+    raise SystemExit("keyboard does not map Button::Up to the previous glyph")
+if "sideUpIsPhysicalUpper() const" not in (root / "src" / "MappedInputManager.h").read_text(encoding="utf-8"):
+    raise SystemExit("MappedInputManager does not expose the resolved side orientation")
+
 print("SIDE_BUTTON_POLARITY_OK")

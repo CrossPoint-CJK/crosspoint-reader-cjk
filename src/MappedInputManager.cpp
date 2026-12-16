@@ -100,6 +100,13 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
   return false;
 }
 
+bool MappedInputManager::sideUpIsPhysicalUpper() const {
+  const auto sideLayout = static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout);
+  const SideButtonMap::SideRoles side = SideButtonMap::resolve(sideLayout, SETTINGS.frontButtonFollowOrientation,
+                                                               toFrontButtonOrientation(currentOrientation()));
+  return side.up == SideButtonMap::kPhysicalUpper;
+}
+
 bool MappedInputManager::checkBluetooth(const Button button, const BtFn pageBackFn, const BtFn pageForwardFn) const {
   if (!bluetoothPageTurnState) return false;
   switch (button) {

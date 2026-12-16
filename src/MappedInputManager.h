@@ -65,6 +65,8 @@ class MappedInputManager {
   Labels mapLabels(const char* back, const char* confirm, const char* previous, const char* next) const;
   // Returns the raw front button index that was pressed this frame (or -1 if none).
   int getPressedFrontButton() const;
+  // True when the resolved Button::Up role sits on the physically upper side key today.
+  bool sideUpIsPhysicalUpper() const;
 
   // True when linear previous/next semantics need an axis swap that is not already handled by remapping
   // the four front hardware roles. This is keyed on the live rendered orientation, never only the persisted
