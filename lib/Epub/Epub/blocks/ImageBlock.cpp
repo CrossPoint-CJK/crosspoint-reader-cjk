@@ -1,10 +1,12 @@
 #include "ImageBlock.h"
 
+#include <Arduino.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Serialization.h>
+#include <esp_heap_caps.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -371,6 +373,14 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
 
   LOG_DBG("IMG", "Rendering image at %d,%d: %s (%dx%d)", x, y, imagePath.c_str(), width, height);
 
+  // One reason line per skip so a device log classifies why an image stayed a placeholder.
+  const auto logSkip = [&](const char* reason, const size_t need) {
+    LOG_ERR("IMG", "decode skip reason=%s free=%u maxAlloc=%u need=%u src=%s", reason,
+            static_cast<unsigned>(ESP.getFreeHeap()),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), static_cast<unsigned>(need),
+            imagePath.c_str());
+  };
+
   const int screenWidth = renderer.getScreenWidth();
   const int screenHeight = renderer.getScreenHeight();
 
@@ -412,6 +422,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   // framebuffer is available as ZIP inflate scratch. Keep this fallback for
   // callers outside the reader; it may fail gracefully under low memory.
   if (!prepareSource(cancellation)) {
+    logSkip("extract", 0);
     return false;
   }
 
@@ -420,6 +431,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   HalFile file;
   if (!Storage.openFileForRead("IMG", imagePath, file)) {
     LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
+    logSkip("read", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return true;
@@ -429,6 +441,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
 
   if (fileSize == 0) {
     LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
+    logSkip("read", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return true;
@@ -451,12 +464,27 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(imagePath);
   if (!decoder) {
     LOG_ERR("IMG", "No decoder found for image: %s", imagePath.c_str());
+    logSkip("other", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return true;
   }
 
   LOG_DBG("IMG", "Using %s decoder", decoder->getFormatName());
+
+  // Decide before the decoder allocates: a decode that cannot fit only fragments the heap.
+  // Free the rebuildable font cache and retry once (the reader clears it before image
+  // extraction, but the page prewarm can repopulate it before this decode).
+  const size_t need = decoder->requiredHeapBytes();
+  if (need > 0 && ESP.getFreeHeap() < need) {
+    if (auto* fcm = renderer.getFontCacheManager()) fcm->clearCache();
+  }
+  if (need > 0 && ESP.getFreeHeap() < need) {
+    logSkip("heap", need);
+    rememberImageFailure(imagePath);
+    renderPlaceholder(renderer, x, y);
+    return true;
+  }
 
   if (cancellation && cancellation->requested()) {
     return false;
@@ -468,6 +496,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   }
   if (!success) {
     LOG_ERR("IMG", "Failed to decode image: %s", imagePath.c_str());
+    logSkip("other", need);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return true;
