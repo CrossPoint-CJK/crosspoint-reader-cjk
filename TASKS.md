@@ -941,3 +941,13 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 
 - 仅测试夹具新增 `g_refuseTextBlockAllocation`（夹具 `operator new` 在 `size == sizeof(TextBlock)` 时拒绝），使**真实** `extractLine` 自然返回 false；生产代码零改动（已核实 `git show --name-only` 无 `lib/` 文件）。
 - **Lead 独立复核全部 5 个站点，5/5 COVERED**：去掉 713/745/785/881/963 任一处 `lineDropped_ = true` 均 `rc=1` FAIL。
+
+## 第五轮复审（reviewer `iz2wuerpwjqb7hhd4p4ekpus`，对 master `31fc6362`）：**不建议发布**
+
+- **已确认无问题**：T58 五个 `lineDropped_` 站点逐点独立编译删除，5/5 rc=1；并确认触发对应**真实分配失败分支**（713 = 真实 `new (nothrow) TextBlock` 96B 拒绝；745 宽度表；785 DP/ans resize 块 16；881/963 = `LineBreaks::push_back` 34/6）。S2 菜单/分页 24/24 矩阵通过。
+- **阻断（续报，Lead 上轮分派过窄未修）**：
+  1. `ImageDecoderFactory.cpp:29-37,45` 解码器初始化用**普通 `new`**；`ChapterHtmlSlimParser.cpp:377-410,577` 长 style/class/id 仍 throwing。两份 cpp 在 `6a2179dc..31fc6362` **未改**。
+  2. `kImagePathCap = 512`（`:29`）拒绝 550B 合法 URI（实测 ZIP 可读）；≥503B alt 静默丢弃；坏图/低堆探测失败被合并为整节失败，alt 回退无效。
+- **阻断（新）**：`run_image_path_chain_test.py:119-125` / `run_image_path_build_test.py:83-94` **原地改写真实生产源**再用 `finally` 恢复；SIGKILL 实测 rc=-9 且残留变体（`pageBuildFailed_` 被删）。
+- **建议修**：倒置键盘侧键提示仍反（`KeyboardEntryActivity.cpp:943-947` + 主题 + `GfxRenderer.cpp:438-458`）；`wasPressedPhysicalSideUpper/Lower` 实际经空间镜像、名不副实；X3 直立左键 `BTN_UP=4` 约定未迁移（左键变增加）；`docs/fork-features.md:78` 仍写 layout 控制菜单；多处测试仍为片段检查。
+- 已分派：dev-2（三条阻断 + 测试不再触碰生产源）、dev-4（输入侧四项 + 文档）、dev-3（日志标签）。
