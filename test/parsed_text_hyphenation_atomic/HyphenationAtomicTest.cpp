@@ -39,6 +39,19 @@ static bool g_lineDropped = false;
 // allocation failures through the production path, no size/index hooks.
 static long g_heapBudgetBytes = -1;
 
+// One-shot starvation: the first refused allocation ends the starvation so later stages can
+// still run - otherwise a missing signal would be masked by further failures.
+static bool starveRefuse(const size_t size) {
+  if (g_heapBudgetBytes < 0) return false;
+  if (static_cast<long>(size) > g_heapBudgetBytes) {
+    g_heapBudgetBytes = -1;
+    ++g_refusedBlocks;
+    return true;
+  }
+  g_heapBudgetBytes -= static_cast<long>(size);
+  return false;
+}
+
 static bool refuseThisBlock() {
   const bool refuse = g_refuseNextBlock || g_blockIndex == g_refuseAtBlock;
   if (g_refuseNextBlock) g_refuseNextBlock = false;
@@ -48,13 +61,7 @@ static bool refuseThisBlock() {
 }
 
 void* operator new(const size_t size) {
-  if (g_heapBudgetBytes >= 0) {
-    if (static_cast<long>(size) > g_heapBudgetBytes) {
-      ++g_refusedBlocks;
-      return nullptr;
-    }
-    g_heapBudgetBytes -= static_cast<long>(size);
-  }
+  if (starveRefuse(size)) return nullptr;
   if (size == 512 && refuseThisBlock()) return nullptr;
   void* pointer = std::malloc(size ? size : 1);
   if (!pointer) std::abort();
@@ -62,13 +69,7 @@ void* operator new(const size_t size) {
 }
 void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept {
-  if (g_heapBudgetBytes >= 0) {
-    if (static_cast<long>(size) > g_heapBudgetBytes) {
-      ++g_refusedBlocks;
-      return nullptr;
-    }
-    g_heapBudgetBytes -= static_cast<long>(size);
-  }
+  if (starveRefuse(size)) return nullptr;
   if (size == 512 && refuseThisBlock()) return nullptr;
   return std::malloc(size ? size : 1);
 }
@@ -114,9 +115,17 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(HalFile&) { return nullptr; }
 
 // One breakpoint after 8 bytes with a visible hyphen, for any long-enough word.
 std::vector<Hyphenator::BreakInfo> Hyphenator::breakOffsets(std::string_view word, bool, bool) {
-  if (word.size() < 12) return {};
-  if (g_refuseWidthBlock) g_refuseNextBlock = true;  // the width reserve runs right after this
-  return {{8, true}};
+  // The starvation budget targets the layout's own tables, not this stub's return value, so
+  // its allocation must not be starved (a null vector buffer would fault in the copy).
+  const long savedBudget = g_heapBudgetBytes;
+  g_heapBudgetBytes = -1;
+  std::vector<Hyphenator::BreakInfo> result;
+  if (word.size() >= 12) {
+    if (g_refuseWidthBlock) g_refuseNextBlock = true;  // the width reserve runs right after this
+    result = {{8, true}};
+  }
+  g_heapBudgetBytes = savedBudget;
+  return result;
 }
 
 namespace BidiUtils {
@@ -217,7 +226,7 @@ int main() {
     long budget;
     const char* what;
   };
-  const StarveCase cases[] = {{0, "width table"}, {512, "line break table"}};
+  const StarveCase cases[] = {{0, "width table"}, {512, "dp table"}};
   for (const auto& starve : cases) {
     g_lineWords.clear();
     g_refusedBlocks = 0;

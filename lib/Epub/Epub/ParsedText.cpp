@@ -876,6 +876,9 @@ LineBreaks ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int 
       ++tokenCapacityDrops_;
       LOG_ERR("PTX", "Line break block refused: words=%u maxAlloc=%u", static_cast<unsigned>(totalWordCount),
               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      // Same signal as the hyphenated path: a truncated break table would lay out and
+      // commit a page that is missing lines.
+      lineDropped_ = true;
       break;
     }
     currentWordIndex = nextBreakIndex;
