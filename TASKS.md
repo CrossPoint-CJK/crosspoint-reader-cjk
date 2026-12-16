@@ -841,3 +841,9 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - `[PCT]` 观察窗口内 `pct=94` 恒定。
 - 代价：冻结值可能不准（上例 shown=15 而 real=1~2），已向用户确认偏好。
 - 工具：截图解码方向逐屏不一致（面板 framebuffer 与 UI 旋转组合），结论一律以串口日志为准。
+
+## Reviewer 修复批次 1（2026-12-16，gate 6/6）
+
+- `b21e3d43`（dev-4，cherry-pick `fedc9158`）：必须修 2（`Section::loadPage` 临界区只包加载、rearm 移到临界区外并在页边界重试、失败不算已恢复）+ 必须修 6（`freeStyleMiniData` 真实 reset `miniBitmapChunks` 并失效 `miniBitmapReady`，metadata-only 不再发布旧位图）。新增 `run_oom_rearm_boundary_test.py`、`run_sd_font_mini_bitmap_release_test.py`。
+- `93eda9d8`（dev-3，cherry-pick `e96d46f5`）：必须修 3（`Page` 析构先取 `residentBytes` 再析构元素，消除 UB；`pageBytesRegistered_` 使 add/remove 对称；`addPage()` 移到构造函数）+ 必须修 7（新增 `liveTotalPages()`，`launchKOReaderSync` 的 totalPages 改用它，冻结值只用于 footer/菜单/截图）。
+- 真机复测：`rev2` `abort=0`、**24/24**、中位 **1107ms**、`prewarm_fail 0`、`MinFree 10,604 / MaxAlloc_min 10,740`、`reclaim 0`、`PTX 0`；`rev1` 为离群轮（21/24、4762ms、MinFree 680）但同样无崩溃。
