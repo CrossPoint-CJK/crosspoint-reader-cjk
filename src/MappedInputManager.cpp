@@ -100,21 +100,15 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
   return false;
 }
 
-bool MappedInputManager::sideUpIsPhysicalUpper() const {
+bool MappedInputManager::wasPressedBodySideUpper() const { return gpio.wasPressed(SideButtonMap::kPhysicalUpper); }
+
+bool MappedInputManager::wasPressedBodySideLower() const { return gpio.wasPressed(SideButtonMap::kPhysicalLower); }
+
+uint8_t MappedInputManager::sideUpPhysicalIndex() const {
   const auto sideLayout = static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout);
-  const SideButtonMap::SideRoles side = SideButtonMap::resolve(sideLayout, SETTINGS.frontButtonFollowOrientation,
-                                                               toFrontButtonOrientation(currentOrientation()));
-  return side.up == SideButtonMap::kPhysicalUpper;
-}
-
-bool MappedInputManager::wasPressedPhysicalSideUpper() const {
-  const auto orientation = toFrontButtonOrientation(currentOrientation());
-  return gpio.wasPressed(SideButtonMap::spatialUp(SETTINGS.frontButtonFollowOrientation, orientation));
-}
-
-bool MappedInputManager::wasPressedPhysicalSideLower() const {
-  const auto orientation = toFrontButtonOrientation(currentOrientation());
-  return gpio.wasPressed(SideButtonMap::spatialDown(SETTINGS.frontButtonFollowOrientation, orientation));
+  return SideButtonMap::resolve(sideLayout, SETTINGS.frontButtonFollowOrientation,
+                                toFrontButtonOrientation(currentOrientation()))
+      .up;
 }
 
 bool MappedInputManager::checkBluetooth(const Button button, const BtFn pageBackFn, const BtFn pageForwardFn) const {

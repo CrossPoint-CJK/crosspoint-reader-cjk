@@ -9,6 +9,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "input/SideButtonMap.h"
 
 namespace fui = freeink::ui;
 
@@ -941,10 +942,13 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
-  // The glyphs describe what the physical key does: Button::Up moves a row up ("<"), Button::Down
-  // moves a row down (">"). Order them by whichever physical side key carries Up today.
-  const bool upIsTop = mappedInput.sideUpIsPhysicalUpper();
-  GUI.drawSideButtonHints(renderer, upIsTop ? "<" : ">", upIsTop ? ">" : "<");
+  // The themes draw the first glyph at the logical top slot, which is the physically upper side
+  // key only in upright portrait; an inverted portrait framebuffer puts the physically lower key
+  // there. The glyphs describe the action: Button::Up moves a row up ("<"), Button::Down down (">").
+  const uint8_t topSlotKey = renderer.getOrientation() == GfxRenderer::PortraitInverted ? SideButtonMap::kPhysicalLower
+                                                                                        : SideButtonMap::kPhysicalUpper;
+  const bool upIsTopSlot = mappedInput.sideUpPhysicalIndex() == topSlotKey;
+  GUI.drawSideButtonHints(renderer, upIsTopSlot ? "<" : ">", upIsTopSlot ? ">" : "<");
 
   if (renderer.isDarkMode()) {
     renderer.displayBufferDarkRedrive();

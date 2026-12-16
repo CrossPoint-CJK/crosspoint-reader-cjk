@@ -42,12 +42,12 @@ void ButtonRemapActivity::loop() {
     return;
   }
 
-  // Side buttons, by physical identity: this is a configuration screen, so the printed
-  // "Side button Up/Down" hints must describe the key that actually does the action regardless of
-  // the reader's sideButtonLayout polarity.
+  // Side buttons by body-relative identity: this is a configuration screen, so the printed
+  // "Side button Up/Down" hints must name the physical key that does the action, independent of
+  // sideButtonLayout and of the rendered orientation.
   // - Up: reset mapping to defaults and exit.
   // - Down: cancel without saving.
-  if (mappedInput.wasPressedPhysicalSideUpper()) {
+  if (mappedInput.wasPressedBodySideUpper()) {
     // Persist default mapping immediately so the user can recover quickly.
     SETTINGS.frontButtonBack = CrossPointSettings::FRONT_HW_BACK;
     SETTINGS.frontButtonConfirm = CrossPointSettings::FRONT_HW_CONFIRM;
@@ -58,7 +58,7 @@ void ButtonRemapActivity::loop() {
     return;
   }
 
-  if (mappedInput.wasPressedPhysicalSideLower()) {
+  if (mappedInput.wasPressedBodySideLower()) {
     // Exit without changing settings.
     finish();
     return;

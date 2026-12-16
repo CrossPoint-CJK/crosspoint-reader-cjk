@@ -66,10 +66,12 @@ class MappedInputManager {
   // Returns the raw front button index that was pressed this frame (or -1 if none).
   int getPressedFrontButton() const;
   // True when the resolved Button::Up role sits on the physically upper side key today.
-  bool sideUpIsPhysicalUpper() const;
-  // Physical side identity for configuration screens: ignores sideButtonLayout.
-  bool wasPressedPhysicalSideUpper() const;
-  bool wasPressedPhysicalSideLower() const;
+  // Body-relative physical side keys: no layout, no orientation mirror. Configuration screens
+  // that print "Side button Up/Down" use these so the label always names the key that acts.
+  bool wasPressedBodySideUpper() const;
+  bool wasPressedBodySideLower() const;
+  // Which physical key currently carries Button::Up (for hint placement).
+  uint8_t sideUpPhysicalIndex() const;
 
   // True when linear previous/next semantics need an axis swap that is not already handled by remapping
   // the four front hardware roles. This is keyed on the live rendered orientation, never only the persisted
