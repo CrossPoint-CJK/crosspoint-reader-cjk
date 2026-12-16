@@ -9,6 +9,7 @@
 #include "CrossPointSettings.h"
 #include "components/UITheme.h"
 #include "input/BluetoothPageTurnState.h"
+#include "input/ButtonMap.h"
 #include "input/FrontButtonOrientation.h"
 #include "input/SideButtonMap.h"
 
@@ -61,42 +62,36 @@ uint8_t MappedInputManager::hintFrontHardwareIndex(const uint8_t screenSlotIndex
 static_assert(SideButtonMap::kPhysicalUpper == HalGPIO::BTN_DOWN, "side polarity drifted from HalGPIO");
 static_assert(SideButtonMap::kPhysicalLower == HalGPIO::BTN_UP, "side polarity drifted from HalGPIO");
 
+// The Button order is part of ButtonMap's contract: keep both enums in lockstep.
+#define ASSERT_BUTTON_MATCH(name)                                                                              \
+  static_assert(                                                                                               \
+      static_cast<uint8_t>(ButtonMap::Button::name) == static_cast<uint8_t>(MappedInputManager::Button::name), \
+      "ButtonMap::Button order drifted from MappedInputManager::Button")
+ASSERT_BUTTON_MATCH(Back);
+ASSERT_BUTTON_MATCH(Confirm);
+ASSERT_BUTTON_MATCH(Left);
+ASSERT_BUTTON_MATCH(Right);
+ASSERT_BUTTON_MATCH(Up);
+ASSERT_BUTTON_MATCH(Down);
+ASSERT_BUTTON_MATCH(Power);
+ASSERT_BUTTON_MATCH(PageBack);
+ASSERT_BUTTON_MATCH(PageForward);
+ASSERT_BUTTON_MATCH(NavNext);
+ASSERT_BUTTON_MATCH(NavPrevious);
+#undef ASSERT_BUTTON_MATCH
+
 bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
-  const auto sideLayout = static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout);
-  const SideButtonMap::SideRoles side = SideButtonMap::resolve(sideLayout, SETTINGS.frontButtonFollowOrientation,
-                                                               toFrontButtonOrientation(currentOrientation()));
-
-  switch (button) {
-    case Button::Back:
-      return (gpio.*fn)(mapFrontHardwareIndex(SETTINGS.frontButtonBack));
-    case Button::Confirm:
-      return (gpio.*fn)(mapFrontHardwareIndex(SETTINGS.frontButtonConfirm));
-    case Button::Left:
-      return (gpio.*fn)(mapFrontHardwareIndex(SETTINGS.frontButtonLeft));
-    case Button::Right:
-      return (gpio.*fn)(mapFrontHardwareIndex(SETTINGS.frontButtonRight));
-    case Button::Up:
-      return side.up != SideButtonMap::kNone && (gpio.*fn)(side.up);
-    case Button::Down:
-      return side.down != SideButtonMap::kNone && (gpio.*fn)(side.down);
-    case Button::Power:
-      // Power button bypasses remapping.
-      return (gpio.*fn)(HalGPIO::BTN_POWER);
-    case Button::PageBack:
-      // Reader paging: semantic previous/next, never mirrored by portrait inversion.
-      return side.previous != SideButtonMap::kNone && (gpio.*fn)(side.previous);
-    case Button::PageForward:
-      return side.next != SideButtonMap::kNone && (gpio.*fn)(side.next);
-    case Button::NavNext:
-      // Menus: side next plus the front key on the same axis. Only the front pair follows the
-      // Landscape CCW semantic swap; the side pair already carries its own orientation rule.
-      return isNavDirectionSwapped() ? (mapButton(Button::Down, fn) || mapButton(Button::Left, fn))
-                                     : (mapButton(Button::Down, fn) || mapButton(Button::Right, fn));
-    case Button::NavPrevious:
-      return isNavDirectionSwapped() ? (mapButton(Button::Up, fn) || mapButton(Button::Right, fn))
-                                     : (mapButton(Button::Up, fn) || mapButton(Button::Left, fn));
+  const ButtonMap::Context context{static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout),
+                                   SETTINGS.frontButtonFollowOrientation,
+                                   toFrontButtonOrientation(currentOrientation()),
+                                   SETTINGS.frontButtonBack,
+                                   SETTINGS.frontButtonConfirm,
+                                   SETTINGS.frontButtonLeft,
+                                   SETTINGS.frontButtonRight};
+  const ButtonMap::HardwareMask mask = ButtonMap::resolve(static_cast<ButtonMap::Button>(button), context);
+  for (uint8_t index = 0; index < ButtonMap::kHardwareCount; ++index) {
+    if ((mask & ButtonMap::maskBit(index)) != 0 && (gpio.*fn)(index)) return true;
   }
-
   return false;
 }
 
@@ -105,10 +100,14 @@ bool MappedInputManager::wasPressedBodySideUpper() const { return gpio.wasPresse
 bool MappedInputManager::wasPressedBodySideLower() const { return gpio.wasPressed(SideButtonMap::kPhysicalLower); }
 
 uint8_t MappedInputManager::sideUpPhysicalIndex() const {
-  const auto sideLayout = static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout);
-  return SideButtonMap::resolve(sideLayout, SETTINGS.frontButtonFollowOrientation,
-                                toFrontButtonOrientation(currentOrientation()))
-      .up;
+  const ButtonMap::Context context{static_cast<SideButtonMap::Layout>(SETTINGS.sideButtonLayout),
+                                   SETTINGS.frontButtonFollowOrientation,
+                                   toFrontButtonOrientation(currentOrientation()),
+                                   SETTINGS.frontButtonBack,
+                                   SETTINGS.frontButtonConfirm,
+                                   SETTINGS.frontButtonLeft,
+                                   SETTINGS.frontButtonRight};
+  return SideButtonMap::resolve(context.layout, context.followOrientation, context.orientation).up;
 }
 
 bool MappedInputManager::checkBluetooth(const Button button, const BtFn pageBackFn, const BtFn pageForwardFn) const {

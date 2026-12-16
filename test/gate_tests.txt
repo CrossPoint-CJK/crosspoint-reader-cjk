@@ -12,6 +12,7 @@
 #   run_sd_font_ui_overflow_cache_test.py
 #   run_secure_http_header_memory_test.py
 run_build_sd_fonts_test.py
+run_button_map_test.py
 run_builtin_cjk_glyph_blit_test.py
 run_calibre_removed_token_ui_test.py
 run_cjk_codepoint_scan_test.py

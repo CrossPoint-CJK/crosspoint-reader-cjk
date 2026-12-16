@@ -26,11 +26,15 @@ with tempfile.TemporaryDirectory() as temp_dir:
 for banned in ("return (gpio.*fn)(HalGPIO::BTN_UP);", "return (gpio.*fn)(HalGPIO::BTN_DOWN);"):
     if banned in mapper:
         raise SystemExit(f"a side-button path still returns the raw SDK index: {banned}")
-for needle in ("SideButtonMap::resolve(", "side.up", "side.down", "side.previous", "side.next",
-               "static_assert(SideButtonMap::kPhysicalUpper == HalGPIO::BTN_DOWN",
-               "static_assert(SideButtonMap::kPhysicalLower == HalGPIO::BTN_UP"):
+for needle in ("ButtonMap::resolve(", "ButtonMap::maskBit(",
+               "ASSERT_BUTTON_MATCH(Up);"):
     if needle not in mapper:
-        raise SystemExit(f"the mapping switch does not use the side table: {needle}")
+        raise SystemExit(f"the mapping switch does not use the extracted button map: {needle}")
+map_button_body = mapper[mapper.index("bool MappedInputManager::mapButton("):]
+map_button_body = map_button_body[: map_button_body.index("\n}\n")]
+for banned_logic in ("SideButtonMap::resolve(", "side.up", "side.down", "side.previous", "side.next"):
+    if banned_logic in map_button_body:
+        raise SystemExit(f"mapButton still holds side-table logic ({banned_logic})")
 
 # Counter-proofs run the mutated source for real: a shadow include directory holds a broken
 # header, and the host test must fail when it is compiled against it.
