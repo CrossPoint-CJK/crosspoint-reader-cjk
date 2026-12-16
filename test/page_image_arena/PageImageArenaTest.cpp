@@ -94,9 +94,10 @@ ImageBlock* ImageBlock::constructIn(void* storage) {
 bool ImageBlock::deserializeInto(HalFile&, ImageBlock& block) {
   ++g_deserializeInto;
   if (!g_deserializeIntoOk) {
-    // A real heap payload that only ~ImageBlock() can release: a missing destructor
-    // shows up as an ASan leak.
-    block.imagePath.assign(200, 'x');
+    // A real payload that only ~ImageBlock() can release: a missing destructor shows up as
+    // an ASan leak. The path is inline now, so fill the buffer instead of a std::string.
+    std::memset(block.imagePath, 'x', 200);
+    block.imagePath[200] = '\0';
     return false;
   }
   return true;

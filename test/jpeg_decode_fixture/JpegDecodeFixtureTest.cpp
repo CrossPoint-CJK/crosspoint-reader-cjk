@@ -43,7 +43,7 @@ bool decode(JpegToFramebufferConverter& converter, GfxRenderer& renderer, const 
   config.useGrayscale = true;
   config.useDithering = true;
   config.cachePath = cachePath;
-  return converter.decodeToFramebuffer(path, renderer, config);
+  return converter.decodeToFramebuffer(path.c_str(), renderer, config);
 }
 
 }  // namespace

@@ -163,7 +163,7 @@ void BmpViewerActivity::onEnter() {
     return;
   }
 
-  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(filePath);
+  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(filePath.c_str());
   if (!decoder) {
     renderErrorScreen(renderer, labels, tr(STR_UNSUPPORTED_IMAGE_FORMAT));
     return;
@@ -198,7 +198,7 @@ void BmpViewerActivity::onEnter() {
 
   renderer.clearScreen();
   renderer.beginImageRender();
-  const bool success = decoder->decodeToFramebuffer(filePath, renderer, config);
+  const bool success = decoder->decodeToFramebuffer(filePath.c_str(), renderer, config);
   renderer.endImageRender();
   if (!success) {
     renderErrorScreen(renderer, labels, tr(STR_FILE_OPEN_FAILED));

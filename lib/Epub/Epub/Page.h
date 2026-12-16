@@ -84,6 +84,10 @@ class PageLine final : public PageElement {
   static bool deserialize(HalFile& file, PageElementArena& arena, PageElements& out);
 };
 
+// The inline path buffers keep ImageBlock inside one page-arena block; a larger object would
+// make every image placement fail (PageElementArena::take rejects requests over one block).
+static_assert(sizeof(ImageBlock) <= PageElementArena::kBlockBytes, "ImageBlock must fit one arena block");
+
 // New PageImage class
 class PageImage final : public PageElement {
   // The block always lives in the page arena (build and deserialize paths), so the element

@@ -28,7 +28,9 @@ class ImageToFramebufferDecoder {
  public:
   virtual ~ImageToFramebufferDecoder() = default;
 
-  virtual bool decodeToFramebuffer(const std::string& imagePath, GfxRenderer& renderer, const RenderConfig& config) = 0;
+  // The path is a plain C string: the caller may hold it in fixed storage, and constructing a
+  // std::string here would be a throwing allocation under -fno-exceptions.
+  virtual bool decodeToFramebuffer(const char* imagePath, GfxRenderer& renderer, const RenderConfig& config) = 0;
 
   virtual bool getDimensions(const std::string& imagePath, ImageDimensions& dims) const = 0;
 

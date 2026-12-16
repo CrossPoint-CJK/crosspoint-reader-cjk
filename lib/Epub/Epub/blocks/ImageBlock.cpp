@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string_view>
 #include <utility>
 
 #include "Epub/converters/DirectPixelWriter.h"
@@ -21,9 +22,6 @@
 // - uint16_t height
 // - uint8_t pixels[...] - 2 bits per pixel, packed (4 pixels per byte), row-major order
 
-ImageBlock::ImageBlock(std::string imagePath, std::string srcPath, int16_t width, int16_t height)
-    : imagePath(std::move(imagePath)), srcPath(std::move(srcPath)), width(width), height(height) {}
-
 void* ImageBlock::extractCtx = nullptr;
 ImageBlock::ExtractFn ImageBlock::extractFn = nullptr;
 
@@ -32,17 +30,17 @@ void ImageBlock::setExtractor(void* ctx, ExtractFn fn) {
   extractFn = fn;
 }
 
-bool ImageBlock::imageExists() const { return Storage.exists(imagePath.c_str()); }
+bool ImageBlock::imageExists() const { return Storage.exists(imagePath); }
 
 namespace {
 
-std::string getCachePath(const std::string& imagePath) {
+std::string getCachePath(const char* imagePath) {
   // Replace extension with .pxc (pixel cache)
-  size_t dotPos = imagePath.rfind('.');
-  if (dotPos != std::string::npos) {
-    return imagePath.substr(0, dotPos) + ".pxc";
+  const char* dotPos = std::strrchr(imagePath, '.');
+  if (dotPos != nullptr) {
+    return std::string(imagePath, static_cast<size_t>(dotPos - imagePath)) + ".pxc";
   }
-  return imagePath + ".pxc";
+  return std::string(imagePath) + ".pxc";
 }
 
 bool readValidCacheHeader(HalFile& cacheFile, const int expectedWidth, const int expectedHeight, uint16_t& cachedWidth,
@@ -69,7 +67,7 @@ constexpr size_t MAX_SESSION_IMAGE_FAILURES = 16;
 uint64_t failedImageHashes[MAX_SESSION_IMAGE_FAILURES];
 size_t failedImageCount = 0;
 
-uint64_t imagePathHash(const std::string& path) {
+uint64_t imagePathHash(const std::string_view path) {
   uint64_t hash = 14695981039346656037ull;
   for (const char c : path) {
     hash ^= static_cast<uint8_t>(c);
@@ -78,7 +76,7 @@ uint64_t imagePathHash(const std::string& path) {
   return hash;
 }
 
-bool imageFailedThisSession(const std::string& path) {
+bool imageFailedThisSession(const std::string_view path) {
   const uint64_t hash = imagePathHash(path);
   for (size_t i = 0; i < failedImageCount; i++) {
     if (failedImageHashes[i] == hash) return true;
@@ -86,12 +84,12 @@ bool imageFailedThisSession(const std::string& path) {
   return false;
 }
 
-void rememberImageFailure(const std::string& path) {
+void rememberImageFailure(const std::string_view path) {
   if (failedImageCount == MAX_SESSION_IMAGE_FAILURES || imageFailedThisSession(path)) return;
   failedImageHashes[failedImageCount++] = imagePathHash(path);
 }
 
-void clearRememberedImageFailure(const std::string& path) {
+void clearRememberedImageFailure(const std::string_view path) {
   const uint64_t hash = imagePathHash(path);
   for (size_t i = 0; i < failedImageCount; i++) {
     if (failedImageHashes[i] != hash) continue;
@@ -331,19 +329,19 @@ bool ImageBlock::hasValidCache() const {
 bool ImageBlock::needsDecode() const { return !hasValidCache(); }
 
 bool ImageBlock::prepareSource(const PageRenderCancellation* cancellation) {
-  if (srcPath.empty() || Storage.exists(imagePath.c_str())) {
+  if (srcPath[0] == '\0' || Storage.exists(imagePath)) {
     return true;
   }
   if (cancellation && cancellation->requested()) {
     return false;
   }
 
-  LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath.c_str(), imagePath.c_str());
-  if (!extractFn || !extractFn(extractCtx, srcPath.c_str(), imagePath.c_str())) {
+  LOG_DBG("IMG", "Lazy-extracting %s -> %s", srcPath, imagePath);
+  if (!extractFn || !extractFn(extractCtx, srcPath, imagePath)) {
     if (cancellation && cancellation->requested()) {
       return false;
     }
-    LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath.c_str());
+    LOG_ERR("IMG", "Lazy extraction failed: %s", srcPath);
     return true;  // Render will show a placeholder, but page navigation remains available.
   }
   return !cancellation || !cancellation->requested();
@@ -372,14 +370,14 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
     return false;
   }
 
-  LOG_DBG("IMG", "Rendering image at %d,%d: %s (%dx%d)", x, y, imagePath.c_str(), width, height);
+  LOG_DBG("IMG", "Rendering image at %d,%d: %s (%dx%d)", x, y, imagePath, width, height);
 
   // One reason line per skip so a device log classifies why an image stayed a placeholder.
   const auto logSkip = [&](const char* reason, const size_t need) {
     LOG_ERR("IMG", "decode skip reason=%s free=%u maxAlloc=%u need=%u src=%s", reason,
             static_cast<unsigned>(ESP.getFreeHeap()),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)), static_cast<unsigned>(need),
-            imagePath.c_str());
+            imagePath);
   };
 
   const int screenWidth = renderer.getScreenWidth();
@@ -406,7 +404,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
     // Decode failures are often transient heap pressure from an adjacent SD-font
     // page. Do not permanently suppress retries for the rest of the reader session.
     // A later visit may have enough contiguous heap or an already-generated cache.
-    LOG_DBG("IMG", "Retrying image after an earlier render failure: %s", imagePath.c_str());
+    LOG_DBG("IMG", "Retrying image after an earlier render failure: %s", imagePath);
   }
 
   // Try to render from cache first
@@ -433,7 +431,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
     // The extracted source is absent: extraction failed or never ran (prepareSource keeps the
     // page navigable and the next render retries it). Distinct from a present-but-unreadable
     // cache, which logs reason=read.
-    LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
+    LOG_ERR("IMG", "Image file not found: %s", imagePath);
     logSkip("extract", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
@@ -443,14 +441,14 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   file.close();
 
   if (fileSize == 0) {
-    LOG_ERR("IMG", "Image file is empty: %s", imagePath.c_str());
+    LOG_ERR("IMG", "Image file is empty: %s", imagePath);
     logSkip("read", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return true;
   }
 
-  LOG_DBG("IMG", "Decoding and caching: %s", imagePath.c_str());
+  LOG_DBG("IMG", "Decoding and caching: %s", imagePath);
 
   RenderConfig config;
   config.x = x;
@@ -466,7 +464,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
 
   ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(imagePath);
   if (!decoder) {
-    LOG_ERR("IMG", "No decoder found for image: %s", imagePath.c_str());
+    LOG_ERR("IMG", "No decoder found for image: %s", imagePath);
     logSkip("other", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
@@ -501,7 +499,7 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
     return false;
   }
   if (!success) {
-    LOG_ERR("IMG", "Failed to decode image: %s", imagePath.c_str());
+    LOG_ERR("IMG", "Failed to decode image: %s", imagePath);
     logSkip("other", need);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
@@ -514,8 +512,15 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
 }
 
 bool ImageBlock::serialize(HalFile& file) {
-  serialization::writeString(file, imagePath);
-  serialization::writeString(file, srcPath);
+  // Same wire format as serialization::writeString (uint32 length + bytes), written without
+  // building a temporary std::string.
+  const auto writePath = [&file](const char* path) {
+    const uint32_t length = static_cast<uint32_t>(std::strlen(path));
+    serialization::writePod(file, length);
+    file.write(reinterpret_cast<const uint8_t*>(path), length);
+  };
+  writePath(imagePath);
+  writePath(srcPath);
   serialization::writePod(file, width);
   serialization::writePod(file, height);
   return true;
@@ -523,42 +528,50 @@ bool ImageBlock::serialize(HalFile& file) {
 
 ImageBlock* ImageBlock::constructIn(void* storage) { return new (storage) ImageBlock(); }
 
-ImageBlock* ImageBlock::constructIn(void* storage, std::string imagePath, std::string srcPath, const int16_t width,
+ImageBlock* ImageBlock::constructIn(void* storage, const char* imagePath, const char* srcPath, const int16_t width,
                                     const int16_t height) {
-  return new (storage) ImageBlock(std::move(imagePath), std::move(srcPath), width, height);
+  if (imagePath == nullptr || srcPath == nullptr || std::strlen(imagePath) >= kMaxPathLen ||
+      std::strlen(srcPath) >= kMaxPathLen) {
+    return nullptr;
+  }
+  auto* block = new (storage) ImageBlock();
+  std::strncpy(block->imagePath, imagePath, kMaxPathLen - 1);
+  block->imagePath[kMaxPathLen - 1] = '\0';
+  std::strncpy(block->srcPath, srcPath, kMaxPathLen - 1);
+  block->srcPath[kMaxPathLen - 1] = '\0';
+  block->width = width;
+  block->height = height;
+  return block;
 }
 
 bool ImageBlock::deserializeInto(HalFile& file, ImageBlock& block) {
-  // serialization::readString/readPod return void, so a truncated page would resize the
-  // string from a garbage length; read the length first and bound it.
-  const auto readBoundedString = [&file](std::string& out, const char* what) -> bool {
+  // Read the length first and bound it, then fill the fixed buffer directly: growing a
+  // std::string here would go through the throwing operator new and abort the firmware when
+  // the heap cannot serve the copy.
+  const auto readBoundedPath = [&file](char* out, const char* what) -> bool {
     uint32_t length = 0;
     if (file.read(&length, sizeof(length)) != sizeof(length)) {
       LOG_ERR("IMG", "Deserialization failed: truncated %s length", what);
       return false;
     }
-    if (length > 1024) {
+    if (length >= kMaxPathLen) {
       LOG_ERR("IMG", "Deserialization failed: %s length %u too large", what, static_cast<unsigned>(length));
       return false;
     }
-    out.resize(length);
-    if (length > 0 && file.read(&out[0], length) != length) {
+    if (length > 0 && file.read(out, length) != static_cast<int32_t>(length)) {
       LOG_ERR("IMG", "Deserialization failed: truncated %s", what);
       return false;
     }
+    out[length] = '\0';
     return true;
   };
-  std::string path;
-  std::string src;
-  if (!readBoundedString(path, "image path") || !readBoundedString(src, "source path")) return false;
+  if (!readBoundedPath(block.imagePath, "image path") || !readBoundedPath(block.srcPath, "source path")) return false;
   int16_t w = 0;
   int16_t h = 0;
   if (file.read(&w, sizeof(w)) != sizeof(w) || file.read(&h, sizeof(h)) != sizeof(h)) {
     LOG_ERR("IMG", "Deserialization failed: truncated dimensions");
     return false;
   }
-  block.imagePath = std::move(path);
-  block.srcPath = std::move(src);
   block.width = w;
   block.height = h;
   return true;

@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <Utf8.h>
 #include <XmlParserUtils.h>
 #include <esp_heap_caps.h>
@@ -207,8 +208,7 @@ void ChapterHtmlSlimParser::flushPendingAnchor() {
     if (currentPage && !currentPage->elements.empty()) {
       completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
       completedPageCount++;
-      currentPage.reset(new Page());
-      currentPageNextY = 0;
+      if (!newPage("anchor page break")) return;
     }
   }
 
@@ -308,14 +308,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
     startNewTextBlock(parentBlockStyle);
   }
 
-  if (!currentPage) {
-    currentPage.reset(new (std::nothrow) Page());
-    if (!currentPage) {
-      LOG_ERR("EHP", "Failed to create page for horizontal rule");
-      return;
-    }
-    currentPageNextY = 0;
-  }
+  if (!currentPage && !newPage("horizontal rule")) return;
 
   const int16_t lineHeight = static_cast<int16_t>(renderer.getLineHeight(fontId, lineCompression));
   const int16_t defaultVerticalSpacing = static_cast<int16_t>(lineHeight / 2);
@@ -335,12 +328,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   if (!currentPage->elements.empty() && currentPageNextY + totalHeight > viewportHeight) {
     completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
     completedPageCount++;
-    currentPage.reset(new (std::nothrow) Page());
-    if (!currentPage) {
-      LOG_ERR("EHP", "Failed to create page after horizontal-rule page break");
-      return;
-    }
-    currentPageNextY = 0;
+    if (!newPage("horizontal-rule page break")) return;
   }
 
   currentPageNextY += topSpacing;
@@ -600,7 +588,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 if (extractSuccess) {
                   // Retry to absorb SD-card sync latency on slow cards, and to close
                   // the silent-drop bug where a single getDimensions failure was fatal.
-                  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(cachedImagePath);
+                  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(cachedImagePath.c_str());
                   for (int attempt = 0; attempt < 3 && !gotDimensions; attempt++) {
                     if (attempt > 0) {
                       delay(50);  // Give a slow SD card time to finish syncing before retrying
@@ -739,25 +727,20 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->completePageFn(std::move(self->currentPage), self->xpathParagraphIndex,
                                        self->xpathListItemIndex);
                   self->completedPageCount++;
-                  self->currentPage.reset(new Page());
-                  if (!self->currentPage) {
-                    LOG_ERR("EHP", "Failed to create new page");
-                    self->pageBuildFailed_ = true;
+                  if (!self->newPage("image page break")) {
+                    // Keep the XML depth contract: the element still consumes one level, and
+                    // pageBuildFailed_ makes the build fail instead of committing a cache that
+                    // silently lacks the image.
                     self->skipUntilDepth = self->depth;
                     self->depth += 1;
                     return;
                   }
-                  self->currentPageNextY = 0;
                 } else if (!self->currentPage) {
-                  self->currentPage.reset(new Page());
-                  if (!self->currentPage) {
-                    LOG_ERR("EHP", "Failed to create initial page");
-                    self->pageBuildFailed_ = true;
+                  if (!self->newPage("image page")) {
                     self->skipUntilDepth = self->depth;
                     self->depth += 1;
                     return;
                   }
-                  self->currentPageNextY = 0;
                 }
 
                 // Apply top margin from container block
@@ -769,18 +752,28 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 // allocation (a 300 B path copy or a control block would terminate).
                 void* blockMemory = self->currentPage->elementArena.take(sizeof(ImageBlock), alignof(ImageBlock));
                 if (blockMemory == nullptr) {
+                  self->parseErrorReason_ = ParseErrorReason::ImageOom;
+                  self->pageBuildFailed_ = true;
                   LOG_ERR("EHP", "OOM: ImageBlock arena free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-                  // Fail the build and keep the XML depth balanced: the matching end tag will
-                  // still arrive, and an unbalanced depth would desynchronise the skip state.
-                  self->pageBuildFailed_ = true;
                   self->skipUntilDepth = self->depth;
                   self->depth += 1;
                   return;
                 }
-                ImageBlock* imageBlock = ImageBlock::constructIn(blockMemory, std::move(cachedImagePath),
-                                                                 std::move(resolvedPath), displayWidth, displayHeight);
+                ImageBlock* imageBlock = ImageBlock::constructIn(blockMemory, cachedImagePath.c_str(),
+                                                                 resolvedPath.c_str(), displayWidth, displayHeight);
+                if (imageBlock == nullptr) {
+                  // Path too long for the inline buffer: fail the build rather than truncate
+                  // the path and render a different file. Depth stays consistent.
+                  self->parseErrorReason_ = ParseErrorReason::ImageOom;
+                  self->pageBuildFailed_ = true;
+                  LOG_ERR("EHP", "Image path too long (%u/%u bytes)", static_cast<unsigned>(cachedImagePath.size()),
+                          static_cast<unsigned>(resolvedPath.size()));
+                  self->skipUntilDepth = self->depth;
+                  self->depth += 1;
+                  return;
+                }
                 int xPos = (self->viewportWidth - displayWidth) / 2;
                 // PageImage is placed in the same arena by hand, not through emplaceElement:
                 // on a failed element push emplaceElement destroys the PageImage (and with it
@@ -788,10 +781,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 void* imageMemory = self->currentPage->elementArena.take(sizeof(PageImage), alignof(PageImage));
                 if (imageMemory == nullptr) {
                   imageBlock->~ImageBlock();
+                  self->parseErrorReason_ = ParseErrorReason::ImageOom;
+                  self->pageBuildFailed_ = true;
                   LOG_ERR("EHP", "OOM: PageImage arena free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-                  self->pageBuildFailed_ = true;
                   self->skipUntilDepth = self->depth;
                   self->depth += 1;
                   return;
@@ -799,10 +793,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 auto* pageImage = new (imageMemory) PageImage(imageBlock, xPos, self->currentPageNextY);
                 if (!self->currentPage->elements.push_back(pageImage)) {
                   pageImage->~PageImage();
+                  self->parseErrorReason_ = ParseErrorReason::ImageOom;
+                  self->pageBuildFailed_ = true;
                   LOG_ERR("EHP", "OOM: page element list free=%u max=%u",
                           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-                  self->pageBuildFailed_ = true;
                   self->skipUntilDepth = self->depth;
                   self->depth += 1;
                   return;
@@ -1505,10 +1500,10 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep(const size_t
   }
 
   if (pageBuildFailed_) {
-    // A page refused a line: stop the build so Section records the failure instead of
-    // committing a cache that is silently missing text.
-    parseErrorReason_ = ParseErrorReason::PageLineOom;
-    LOG_ERR("EHP", "Page build failed (line dropped); failing the section build");
+    // A page refused a line or an image: stop the build so Section records the failure
+    // instead of committing a cache that is silently missing content.
+    if (parseErrorReason_ == ParseErrorReason::None) parseErrorReason_ = ParseErrorReason::PageLineOom;
+    LOG_ERR("EHP", "Page build failed (element dropped); failing the section build");
     return ParseStatus::Error;
   }
 
@@ -1575,19 +1570,28 @@ bool ChapterHtmlSlimParser::parseAndBuildPages() {
   return finishParse();
 }
 
+bool ChapterHtmlSlimParser::newPage(const char* what) {
+  currentPage = makeUniqueNoThrow<Page>();
+  currentPageNextY = 0;
+  if (!currentPage) {
+    pageBuildFailed_ = true;
+    LOG_ERR("EHP", "OOM: page alloc (%s) free=%u max=%u", what,
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return false;
+  }
+  return true;
+}
+
 void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
   const int lineHeight = renderer.getLineHeight(fontId, lineCompression);
 
-  if (!currentPage) {
-    currentPage.reset(new Page());
-    currentPageNextY = 0;
-  }
+  if (!currentPage && !newPage("line")) return;
 
   if (currentPageNextY + lineHeight > viewportHeight) {
     completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex);
     completedPageCount++;
-    currentPage.reset(new Page());
-    currentPageNextY = 0;
+    if (!newPage("line page break")) return;
   }
 
   // Place the line first: the footnotes below are committed only once the element is
@@ -1624,10 +1628,7 @@ void ChapterHtmlSlimParser::makePages() {
     return;
   }
 
-  if (!currentPage) {
-    currentPage.reset(new Page());
-    currentPageNextY = 0;
-  }
+  if (!currentPage && !newPage("make pages")) return;
 
   const int lineHeight = renderer.getLineHeight(fontId, lineCompression);
 

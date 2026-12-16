@@ -10,10 +10,15 @@
 
 class ImageBlock final : public Block {
  public:
-  ImageBlock(std::string imagePath, std::string srcPath, int16_t width, int16_t height);
+  // Longest stored path in bytes, excluding the terminator. The paths are inline fixed buffers
+  // so the deserialize path never grows a throwing std::string (which aborts the
+  // -fno-exceptions build when the heap cannot serve the copy); two 384-byte buffers plus the
+  // object still fit the 1 KiB page-arena block this is placed in.
+  static constexpr size_t kMaxPathLen = 384;
+
   ~ImageBlock() override = default;
 
-  const std::string& getImagePath() const { return imagePath; }
+  const char* getImagePath() const { return imagePath; }
   int16_t getWidth() const { return width; }
   int16_t getHeight() const { return height; }
 
@@ -51,18 +56,18 @@ class ImageBlock final : public Block {
   // Arena path: constructs an empty block in caller-provided storage and fills it from the
   // file, so a page load needs no heap object and no shared_ptr control block per image.
   static ImageBlock* constructIn(void* storage);
-  // Build path: the block also lives in the page arena; the path strings are moved in so
-  // construction never allocates and cannot throw under -fno-exceptions.
-  static ImageBlock* constructIn(void* storage, std::string imagePath, std::string srcPath, int16_t width,
+  // Build path: the block also lives in the page arena. Returns null when a path is null or
+  // longer than kMaxPathLen, so the caller can fail the build instead of truncating the path.
+  static ImageBlock* constructIn(void* storage, const char* imagePath, const char* srcPath, int16_t width,
                                  int16_t height);
   static bool deserializeInto(FsFile& file, ImageBlock& block);
-  // Heap bytes this block holds: the object plus the path strings it owns.
-  size_t residentBytes() const { return sizeof(*this) + imagePath.capacity() + srcPath.capacity(); }
+  // Heap bytes this block holds: the paths are inline, so the object is the whole cost.
+  size_t residentBytes() const { return sizeof(*this); }
 
  private:
   ImageBlock() = default;  // arena/deserializeInto path fills the fields directly
-  std::string imagePath;
-  std::string srcPath;  // book-internal source href; empty once known-extracted
+  char imagePath[kMaxPathLen] = {};
+  char srcPath[kMaxPathLen] = {};  // book-internal source href; empty once known-extracted
   int16_t width = 0;
   int16_t height = 0;
 

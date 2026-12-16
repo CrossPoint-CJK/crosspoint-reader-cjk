@@ -555,6 +555,11 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
           // not be kept as a reusable cache.
           failBuild(section_build::FailSite::PageWrite);
           break;
+        case ChapterHtmlSlimParser::ParseErrorReason::ImageOom:
+          // An image could not be placed: the page would be missing it, so this build must
+          // not be kept as a reusable cache.
+          failBuild(section_build::FailSite::PageWrite);
+          break;
         default:
           failBuild(section_build::FailSite::ParseError);
           break;

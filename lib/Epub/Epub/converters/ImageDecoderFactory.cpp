@@ -2,6 +2,8 @@
 
 #include <Logging.h>
 
+#include <cctype>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -11,16 +13,17 @@
 std::unique_ptr<JpegToFramebufferConverter> ImageDecoderFactory::jpegDecoder = nullptr;
 std::unique_ptr<PngToFramebufferConverter> ImageDecoderFactory::pngDecoder = nullptr;
 
-ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const std::string& imagePath) {
-  std::string ext = imagePath;
-  size_t dotPos = ext.rfind('.');
-  if (dotPos != std::string::npos) {
-    ext = ext.substr(dotPos);
-    for (auto& c : ext) {
-      c = tolower(c);
+ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const char* imagePath) {
+  // The extension is parsed into a stack buffer: building a std::string here was a throwing
+  // allocation on the image render path.
+  char ext[8] = {};
+  const char* dot = std::strrchr(imagePath, '.');
+  if (dot != nullptr) {
+    size_t n = 0;
+    for (const char* p = dot; *p != '\0' && n + 1 < sizeof(ext); ++p) {
+      ext[n++] = static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
     }
-  } else {
-    ext = "";
+    ext[n] = '\0';
   }
 
   if (JpegToFramebufferConverter::supportsFormat(ext)) {
@@ -35,8 +38,10 @@ ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const std::string& im
     return pngDecoder.get();
   }
 
-  LOG_ERR("DEC", "No decoder found for image: %s", imagePath.c_str());
+  LOG_ERR("DEC", "No decoder found for image: %s", imagePath);
   return nullptr;
 }
 
-bool ImageDecoderFactory::isFormatSupported(const std::string& imagePath) { return getDecoder(imagePath) != nullptr; }
+bool ImageDecoderFactory::isFormatSupported(const std::string& imagePath) {
+  return getDecoder(imagePath.c_str()) != nullptr;
+}

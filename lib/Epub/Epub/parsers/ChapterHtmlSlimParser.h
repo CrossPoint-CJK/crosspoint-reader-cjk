@@ -28,7 +28,7 @@ class ChapterHtmlSlimParser {
  public:
   // Why parseStep() returned Error, so the section builder can distinguish a transient
   // resource failure (retry) from a malformed document (report).
-  enum class ParseErrorReason : uint8_t { None, BufferAlloc, FileRead, Xml, PageLineOom };
+  enum class ParseErrorReason : uint8_t { None, BufferAlloc, FileRead, Xml, PageLineOom, ImageOom };
 
  private:
   std::shared_ptr<Epub> epub;
@@ -133,6 +133,9 @@ class ChapterHtmlSlimParser {
   void flushPendingAnchor();
   void flushPartWordBuffer();
   void makePages();
+  // Nothrow page allocation. On failure the build is marked failed so the section is not
+  // kept as a reusable cache, and the caller must stop using currentPage.
+  bool newPage(const char* what);
   static EpdFontFamily::Style fontStyleForTextDecoration(CssTextDecoration decoration);
   static void applyDirectionToEntry(StyleStackEntry& entry, const CssStyle& css);
   static void applyTextDecorationToEntry(StyleStackEntry& entry, const CssStyle& css);
