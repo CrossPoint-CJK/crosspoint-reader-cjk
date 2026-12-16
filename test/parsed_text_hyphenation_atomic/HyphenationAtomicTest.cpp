@@ -56,6 +56,7 @@ static bool starveRefuse(const size_t size) {
 // extractLine returns false and the layout loop's failure signal can be exercised. No
 // production code is involved.
 static bool g_refuseTextBlockAllocation = false;
+static int g_refusedTextBlocks = 0;
 
 static bool refuseThisBlock() {
   const bool refuse = g_refuseNextBlock || g_blockIndex == g_refuseAtBlock;
@@ -76,6 +77,7 @@ void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept {
   if (g_refuseTextBlockAllocation && size == sizeof(TextBlock)) {
     g_refuseTextBlockAllocation = false;
+    ++g_refusedTextBlocks;
     return nullptr;
   }
   if (starveRefuse(size)) return nullptr;
@@ -235,7 +237,9 @@ int main() {
     long budget;
     const char* what;
   };
-  const StarveCase cases[] = {{0, "width table"}, {512, "dp table"}};
+  // The byte budget is consumed by every allocation, so a level does not name a specific
+  // table; the index-based cases below are the ones calibrated to a named site.
+  const StarveCase cases[] = {{0, "budget=0"}, {512, "budget=512"}};
   for (const auto& starve : cases) {
     g_lineWords.clear();
     g_refusedBlocks = 0;
@@ -246,8 +250,8 @@ int main() {
     g_heapBudgetBytes = starve.budget;
     text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
     g_heapBudgetBytes = -1;
-    std::printf("starve budget=%ld what=%s refused=%d dropped=%d lines=%zu\n", starve.budget, starve.what,
-                g_refusedBlocks, text.lineDropped() ? 1 : 0, g_lineWords.size());
+    std::printf("starve %s refused=%d dropped=%d lines=%zu\n", starve.what, g_refusedBlocks, text.lineDropped() ? 1 : 0,
+                g_lineWords.size());
     require(text.lineDropped(), "a starved layout table must report the layout as failed");
     require(g_lineWords.empty(), "a starved layout table must not produce a page");
     require(g_refusedBlocks > 0, "the starvation must actually refuse an allocation");
@@ -325,10 +329,12 @@ int main() {
     for (int i = 0; i < 256; ++i) text.addWord(kLong, EpdFontFamily::REGULAR);
     GfxRenderer renderer;
     g_refuseTextBlockAllocation = true;
+    g_refusedTextBlocks = 0;
     text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
     g_refuseTextBlockAllocation = false;
-    std::printf("targeted-extractline refusedTextBlock=%d emittedWords=%zu tokensLeft=%zu lineDropped=%d\n",
-                g_refuseTextBlockAllocation ? 1 : 0, g_lineWords.size(), text.size(), text.lineDropped() ? 1 : 0);
+    std::printf("targeted-extractline refusedTextBlocks=%d emittedWords=%zu tokensLeft=%zu lineDropped=%d\n",
+                g_refusedTextBlocks, g_lineWords.size(), text.size(), text.lineDropped() ? 1 : 0);
+    require(g_refusedTextBlocks == 1, "the fixture must actually refuse the TextBlock allocation");
     require(text.lineDropped(), "a refused extractLine must report the layout as failed");
     require(g_lineWords.empty(), "a refused extractLine must not produce a page");
     require(text.size() > 0, "a refused extractLine must keep the tokens for a later pass");
