@@ -911,3 +911,8 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - **阻断**：`ParsedText.cpp:875-878`（关闭断词时 `computeLineBreaks` 最终断行索引表 `push_back` 拒绝）只 `++tokenCapacityDrops_` 不置 `lineDropped_`；真实探针 `rejectBlock=8 refused=1 emittedWords=64 tokensLeft=192 lineDropped=0`。已派 dev-3。
 - **建议修**：`SideButtonMap.h:47-68` NextPrev+Inverted+follow 两次轴反转相消（顺序错：应先 layout 交换再镜像）；`ButtonRemapActivity.cpp:43-61,111-124` 提示指向反动作；`run_image_path_chain_test.py` / `run_side_button_polarity_test.py` 负对照只变异副本文本、未真跑变异源。已分派 dev-4 / dev-2。
 - **已确认无问题**：宽度表/DP-ans/断词 break 表三处 `lineDropped_` 与两处 layout 检查；T50 图像路径链（view/固定栈缓冲、无 std::string 拼接、失败置 `pageBuildFailed_` 且 XML 深度不变）；Disabled 只禁分页；物理极性 + `static_assert`；NavNext/Previous 无额外双重交换。
+
+## 测试负对照改为真变异（2026-12-16，dev-2 `bc3cdf14` → master `39b89f2b`）
+
+- `test/run_image_path_chain_test.py`：负对照改为**真改写生产源文件并重跑**，实测检出：`probe failure no longer fails the build`（1 契约）、`src/alt are std::string again`（4 契约）、`path-too-long no longer fails the build`（1 契约）；helper 变异触发 SIGABRT。gate 6/6。
+- 回应第四轮复审「新负对照仅变异副本文本、未真跑变异源」。
