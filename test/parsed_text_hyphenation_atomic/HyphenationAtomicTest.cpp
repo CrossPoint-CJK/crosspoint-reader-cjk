@@ -30,24 +30,28 @@ static std::vector<std::string> g_lineWords;
 // width block, reserved first by hyphenateWordAtIndex) is the one that fails.
 static bool g_refuseNextBlock = false;
 static int g_refusedBlocks = 0;
+// 0-based index of a 512 B block to refuse, for targeting a specific layout table.
+static int g_refuseAtBlock = -1;
+static int g_blockIndex = 0;
+static bool g_lineDropped = false;
+
+static bool refuseThisBlock() {
+  const bool refuse = g_refuseNextBlock || g_blockIndex == g_refuseAtBlock;
+  if (g_refuseNextBlock) g_refuseNextBlock = false;
+  ++g_blockIndex;
+  if (refuse) ++g_refusedBlocks;
+  return refuse;
+}
 
 void* operator new(const size_t size) {
-  if (g_refuseNextBlock && size == 512) {
-    g_refuseNextBlock = false;
-    ++g_refusedBlocks;
-    return nullptr;
-  }
+  if (size == 512 && refuseThisBlock()) return nullptr;
   void* pointer = std::malloc(size ? size : 1);
   if (!pointer) std::abort();
   return pointer;
 }
 void* operator new[](const size_t size) { return operator new(size); }
 void* operator new(const size_t size, const std::nothrow_t&) noexcept {
-  if (g_refuseNextBlock && size == 512) {
-    g_refuseNextBlock = false;
-    ++g_refusedBlocks;
-    return nullptr;
-  }
+  if (size == 512 && refuseThisBlock()) return nullptr;
   return std::malloc(size ? size : 1);
 }
 void* operator new[](const size_t size, const std::nothrow_t& tag) noexcept { return operator new(size, tag); }
@@ -117,6 +121,8 @@ std::vector<std::string> runLayout(const size_t wordCount, const bool starveHeap
   hostHeapMallocRefused() = false;
   g_refuseNextBlock = false;
   g_refusedBlocks = 0;
+  g_blockIndex = 0;
+  g_lineDropped = false;
   g_refuseWidthBlock = refuseWidthBlock;
 
   ParsedText text(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/true);
@@ -132,9 +138,11 @@ std::vector<std::string> runLayout(const size_t wordCount, const bool starveHeap
 
   GfxRenderer renderer;
   text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
+  g_lineDropped = text.lineDropped();
 
   hostHeapMallocRefused() = false;
   g_refuseWidthBlock = false;
+  g_refuseAtBlock = -1;
   hostLargestFreeBlock() = 1u << 20;
   hostFreeHeap() = 1u << 20;
   return std::vector<std::string>(g_lineWords);
@@ -177,6 +185,7 @@ int main() {
   require(!anySplit(widthRefused), "a refused width block must not leave a hyphenated prefix");
   require(!widthRefused.empty() && widthRefused[0] == kLong, "the refused width block must keep the whole word");
   require(widthRefused.size() == 256, "a refused width block must not change the token count");
+  require(!g_lineDropped || widthRefused.empty(), "a refused layout table must not leave a half-built line set");
 
   // Same boundary, healthy heap: the split succeeds, proving the refusal (not the word count)
   // is what changed the outcome.
