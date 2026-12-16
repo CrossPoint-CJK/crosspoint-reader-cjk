@@ -127,7 +127,37 @@ def main() -> int:
         run = subprocess.run([str(binary)], cwd=ROOT, text=True, capture_output=True, env=env)
         sys.stdout.write(run.stdout)
         sys.stderr.write(run.stderr)
-        return run.returncode
+        if run.returncode != 0:
+            return run.returncode
+
+    # Negative control: ASan cannot see a virtual call on an object whose storage still lives
+    # in the arena, but UBSan's vptr check can. The control must abort when it is built.
+    with tempfile.TemporaryDirectory(prefix="page-image-arena-ubsan-") as temp_dir:
+        ubsan_binary = Path(temp_dir) / "PageImageArenaUbsan"
+        command = [
+            compiler,
+            "-std=c++20",
+            "-O0",
+            "-Wno-mismatched-new-delete",
+            "-fsanitize=undefined",
+            "-fno-sanitize-recover=all",
+            "-DPAGE_ARENA_UBSAN_NEGATIVE_CONTROL",
+            *[f"-I{path}" for path in INCLUDES],
+            *[str(path) for path in SOURCES],
+            "-o",
+            str(ubsan_binary),
+        ]
+        build = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
+        if build.returncode != 0:
+            print("UBSan negative control could not be built; inventory assertions still cover the "
+                  "destructor accounting", file=sys.stderr)
+            print(build.stderr[-400:], file=sys.stderr)
+            return 0
+        control = subprocess.run([str(ubsan_binary)], cwd=ROOT, text=True, capture_output=True)
+        if control.returncode == 0 or "runtime error" not in (control.stderr + control.stdout):
+            print("UBSan negative control did not catch the post-destructor virtual call", file=sys.stderr)
+            return 1
+    return 0
 
 
 if __name__ == "__main__":

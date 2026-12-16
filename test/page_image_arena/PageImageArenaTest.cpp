@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "HeapInventory.h"
 #include "Page.h"
 #include "Serialization.h"
 
@@ -252,6 +253,51 @@ void checkRefusedFootnoteBlockFailsCleanly() {
   require(g_refuseSize == 0, "the refusal toggle must be cleared");
 }
 
+// Two live pages must be inventoried independently: each adds its own bytes and count, and
+// destroying one leaves the other registered.
+void checkTwoPagesCoexistInInventory() {
+  const auto before = HeapInventory::snapshot();
+  require(before.pages == 0 && before.pageBytes == 0, "the inventory must start empty for this check");
+
+  g_deserializeIntoOk = true;
+  HalFile fileA = makePage({TAG_PageImage});
+  HalFile fileB = makePage({TAG_PageImage, TAG_PageImage});
+  auto pageA = deserializeCounted(fileA);
+  const auto snapA = HeapInventory::snapshot();
+  auto pageB = deserializeCounted(fileB);
+  require(pageA != nullptr && pageB != nullptr, "both pages must deserialize");
+  if (!pageA || !pageB) return;
+
+  const auto both = HeapInventory::snapshot();
+  require(both.pages == 2, "two live pages must both be registered");
+  const size_t residentA = snapA.pageBytes - before.pageBytes;
+  const size_t residentB = both.pageBytes - snapA.pageBytes;
+  require(residentA > sizeof(Page) && residentB > residentA, "the two pages must have different footprints");
+  require(both.pageBytes == residentA + residentB, "the inventory must hold both pages' bytes");
+
+  pageA.reset();
+  const auto onlyB = HeapInventory::snapshot();
+  require(onlyB.pages == 1, "destroying one page must leave the other registered");
+  require(onlyB.pageBytes == residentB, "the survivor's bytes must be untouched");
+
+  pageB.reset();
+  const auto after = HeapInventory::snapshot();
+  require(after.pages == 0 && after.pageBytes == 0, "destroying both pages must clear the inventory");
+}
+
+// A failed deserialization never registered bytes, so its destructor must not subtract any:
+// a double-subtract would wrap size_t and show up as an absurd pageBytes value.
+void checkFailedPageDoesNotDebitInventory() {
+  g_deserializeIntoOk = false;
+  HalFile file = makePage({TAG_PageImage});
+  auto page = deserializeCounted(file);
+  require(page == nullptr, "a bad ImageBlock must fail the page");
+  const auto after = HeapInventory::snapshot();
+  require(after.pages == 0, "a failed page must not leave a page count");
+  require(after.pageBytes == 0, "a failed page must not debit bytes it never added");
+  g_deserializeIntoOk = true;
+}
+
 void checkFailedImageDeserializeReleasesBlock() {
   g_deserializeIntoOk = false;
   g_imageConstructIn = 0;
@@ -267,13 +313,32 @@ void checkFailedImageDeserializeReleasesBlock() {
 
 }  // namespace
 
+#ifdef PAGE_ARENA_UBSAN_NEGATIVE_CONTROL
+// Negative control: ASan cannot see a virtual call on an object whose storage still lives in
+// the arena, but UBSan's vptr check can. This must abort under -fsanitize=undefined.
+void runUbsanNegativeControl() {
+  alignas(PageImage) static uint8_t storage[sizeof(PageImage)];
+  PageImage* element = new (storage) PageImage(nullptr, 0, 0);
+  element->~PageImage();
+  (void)element->residentBytes();  // virtual call through a vptr that no longer names a PageImage
+  std::printf("FAIL: the post-destructor virtual call was not caught\n");
+  ++failures;
+}
+#endif
+
 int main() {
+#ifdef PAGE_ARENA_UBSAN_NEGATIVE_CONTROL
+  runUbsanNegativeControl();
+  return 1;  // unreachable when UBSan traps
+#endif
   checkImagePageMakesNoControlBlock();
   checkMixedPageMakesNoControlBlock();
   checkElementPointerBlocks();
   checkManyElementsChainBlocks();
   checkRefusedFootnoteBlockFailsCleanly();
   checkFailedImageDeserializeReleasesBlock();
+  checkTwoPagesCoexistInInventory();
+  checkFailedPageDoesNotDebitInventory();
 
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
