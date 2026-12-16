@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PathBuffers.h>
 #include <Utf8.h>
 #include <XmlParserUtils.h>
 #include <esp_heap_caps.h>
@@ -23,6 +24,9 @@
 
 // Minimum file size (in bytes) to show indexing popup - smaller chapters don't benefit from it
 constexpr size_t MIN_SIZE_FOR_POPUP = 10 * 1024;  // 10KB
+// Fixed buffer for the resolved/cached image paths and the alt label. The image path chain
+// must not build std::strings (each one is a throwing allocation on a drained heap).
+constexpr size_t kImagePathCap = 512;
 constexpr size_t PARSE_BUFFER_SIZE = 1024;
 // Expat keeps parser state alongside the input buffer, so on a drained heap a 1 KiB
 // request can fail even when ~2 KiB is free. Smaller steps let the section keep parsing.
@@ -518,8 +522,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   }
 
   if (matches(name, IMAGE_TAGS, std::size(IMAGE_TAGS))) {
-    std::string src;
-    std::string alt;
+    // The attribute values live in Expat's argument array for the duration of this callback,
+    // so views avoid the two std::string assignments that allocated before any heap check.
+    std::string_view src;
+    std::string_view alt;
     if (atts != nullptr) {
       for (int i = 0; atts[i]; i += 2) {
         if (strcmp(atts[i], "src") == 0) {
@@ -532,8 +538,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       }
 
       const size_t fragmentPos = src.find('#');
-      if (fragmentPos != std::string::npos) {
-        src.resize(fragmentPos);
+      if (fragmentPos != std::string_view::npos) {
+        src = src.substr(0, fragmentPos);
       }
 
       // imageRendering: 0=display, 1=placeholder (alt text only), 2=suppress entirely
@@ -544,22 +550,48 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       }
 
       if (!src.empty() && self->imageRendering != 1) {
-        LOG_DBG("EHP", "Found image: src=%s", src.c_str());
+        LOG_DBG("EHP", "Found image: src=%.*s", static_cast<int>(src.size()), src.data());
 
         {
-          // Resolve the image path relative to the HTML file
-          std::string resolvedPath = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->contentBase + src));
+          // Resolve and cache paths into fixed buffers: the std::string chain here (decode +
+          // normalise + substr + to_string + concatenations) allocated ~8 times per image and
+          // aborted a drained heap before any placement check could run.
+          char combined[kImagePathCap];
+          size_t combinedLen = 0;
+          char decoded[kImagePathCap];
+          size_t decodedLen = 0;
+          char resolved[kImagePathCap];
+          size_t resolvedLen = 0;
+          const bool resolvedOk =
+              FsHelpers::appendPath(combined, sizeof(combined), combinedLen, self->contentBase) &&
+              FsHelpers::appendPath(combined, sizeof(combined), combinedLen, src) &&
+              FsHelpers::decodeUriEscapesTo(combined, combinedLen, decoded, sizeof(decoded), decodedLen) &&
+              FsHelpers::normalisePathTo(decoded, decodedLen, resolved, sizeof(resolved) - 1, resolvedLen);
+          resolved[resolvedLen] = '\0';
 
-          if (ImageDecoderFactory::isFormatSupported(resolvedPath)) {
-            // Create a unique filename for the cached image
-            std::string ext;
-            size_t extPos = resolvedPath.rfind('.');
-            if (extPos != std::string::npos) {
-              ext = resolvedPath.substr(extPos);
-            }
-            std::string cachedImagePath = self->imageBasePath + std::to_string(self->imageCounter++) + ext;
+          if (!resolvedOk) {
+            self->pageBuildFailed_ = true;
+            LOG_ERR("EHP", "Image path too long free=%u max=%u",
+                    static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                    static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+          } else if (ImageDecoderFactory::isFormatSupported(resolved)) {
+            const std::string_view resolvedView(resolved, resolvedLen);
+            const size_t dot = resolvedView.rfind('.');
+            const std::string_view ext = dot == std::string_view::npos ? std::string_view() : resolvedView.substr(dot);
 
-            {
+            char cached[kImagePathCap];
+            size_t cachedLen = 0;
+            const bool cachedOk = FsHelpers::appendPath(cached, sizeof(cached), cachedLen, self->imageBasePath) &&
+                                  FsHelpers::appendUnsigned(cached, sizeof(cached), cachedLen, self->imageCounter++) &&
+                                  FsHelpers::appendPath(cached, sizeof(cached), cachedLen, ext);
+            cached[cachedLen] = '\0';
+
+            if (!cachedOk) {
+              self->pageBuildFailed_ = true;
+              LOG_ERR("EHP", "Image cache path too long free=%u max=%u",
+                      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+            } else {
               // Probe the dimensions from the entry's first bytes (early-aborted
               // inflate, a few KB) instead of extracting the whole image now —
               // extraction is deferred to the first render of the page (see
@@ -567,7 +599,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
               // image-heavy chapter from stalling for seconds per image.
               ImageDimensions dims = {0, 0};
               ImageDimsProbe headerProbe;
-              self->epub->readItemContentsToStream(resolvedPath, headerProbe, 1024, /*allowEarlyStop=*/true);
+              self->epub->readItemContentsToStream(resolved, headerProbe, 1024, /*allowEarlyStop=*/true);
               bool gotDimensions = headerProbe.getDimensions(dims);
 
               if (!gotDimensions) {
@@ -580,20 +612,20 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 }
                 HalFile cachedImageFile;
                 bool extractSuccess = false;
-                if (Storage.openFileForWrite("EHP", cachedImagePath, cachedImageFile)) {
-                  extractSuccess = self->epub->readItemContentsToStream(resolvedPath, cachedImageFile, 4096);
+                if (Storage.openFileForWrite("EHP", cached, cachedImageFile)) {
+                  extractSuccess = self->epub->readItemContentsToStream(resolved, cachedImageFile, 4096);
                   cachedImageFile.flush();
                   cachedImageFile.close();
                 }
                 if (extractSuccess) {
                   // Retry to absorb SD-card sync latency on slow cards, and to close
                   // the silent-drop bug where a single getDimensions failure was fatal.
-                  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(cachedImagePath.c_str());
+                  ImageToFramebufferDecoder* decoder = ImageDecoderFactory::getDecoder(cached);
                   for (int attempt = 0; attempt < 3 && !gotDimensions; attempt++) {
                     if (attempt > 0) {
                       delay(50);  // Give a slow SD card time to finish syncing before retrying
                     }
-                    gotDimensions = decoder && decoder->getDimensions(cachedImagePath, dims);
+                    gotDimensions = decoder && decoder->getDimensions(cached, dims);
                   }
                 } else {
                   LOG_ERR("EHP", "Failed to extract image");
@@ -761,15 +793,15 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->depth += 1;
                   return;
                 }
-                ImageBlock* imageBlock = ImageBlock::constructIn(blockMemory, cachedImagePath.c_str(),
-                                                                 resolvedPath.c_str(), displayWidth, displayHeight);
+                ImageBlock* imageBlock =
+                    ImageBlock::constructIn(blockMemory, cached, resolved, displayWidth, displayHeight);
                 if (imageBlock == nullptr) {
                   // Path too long for the inline buffer: fail the build rather than truncate
                   // the path and render a different file. Depth stays consistent.
                   self->parseErrorReason_ = ParseErrorReason::ImageOom;
                   self->pageBuildFailed_ = true;
-                  LOG_ERR("EHP", "Image path too long (%u/%u bytes)", static_cast<unsigned>(cachedImagePath.size()),
-                          static_cast<unsigned>(resolvedPath.size()));
+                  LOG_ERR("EHP", "Image path too long (%u/%u bytes)", static_cast<unsigned>(cachedLen),
+                          static_cast<unsigned>(resolvedLen));
                   self->skipUntilDepth = self->depth;
                   self->depth += 1;
                   return;
@@ -818,8 +850,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 self->depth += 1;
                 return;
               } else {
+                // A supported image that could not be probed would leave the page without it;
+                // fail the build so the section is not committed as a cache missing the image.
                 LOG_ERR("EHP", "Failed to get image dimensions");
-                Storage.remove(cachedImagePath.c_str());
+                self->pageBuildFailed_ = true;
+                Storage.remove(cached);
               }
             }
           }  // isFormatSupported
@@ -828,16 +863,23 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
       // Fallback to alt text if image processing fails
       if (!alt.empty()) {
-        alt = "[Image: " + alt + "]";
-        self->startNewTextBlock(self->blockStyleStack.back()
-                                    .getCombinedBlockStyle(centeredBlockStyle, BlockStyle::CombineAxis::Horizontal)
-                                    .withoutBottom());
-        self->italicUntilDepth = std::min(self->italicUntilDepth, self->depth);
-        self->depth += 1;
-        self->characterData(userData, alt.c_str(), alt.length());
-        // Skip any child content (skip until parent as we pre-advanced depth above)
-        self->skipUntilDepth = self->depth - 1;
-        return;
+        // Build the label in a fixed buffer: `"[Image: " + alt` would build std::strings.
+        char altText[kImagePathCap];
+        size_t altLen = 0;
+        const bool altOk = FsHelpers::appendPath(altText, sizeof(altText), altLen, "[Image: ") &&
+                           FsHelpers::appendPath(altText, sizeof(altText), altLen, alt) &&
+                           FsHelpers::appendPath(altText, sizeof(altText), altLen, "]");
+        if (altOk) {
+          self->startNewTextBlock(self->blockStyleStack.back()
+                                      .getCombinedBlockStyle(centeredBlockStyle, BlockStyle::CombineAxis::Horizontal)
+                                      .withoutBottom());
+          self->italicUntilDepth = std::min(self->italicUntilDepth, self->depth);
+          self->depth += 1;
+          self->characterData(userData, altText, static_cast<int>(altLen));
+          // Skip any child content (skip until parent as we pre-advanced depth above)
+          self->skipUntilDepth = self->depth - 1;
+          return;
+        }
       }
 
       // No alt text, skip

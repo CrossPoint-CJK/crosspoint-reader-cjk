@@ -170,7 +170,7 @@ void BmpViewerActivity::onEnter() {
   }
 
   ImageDimensions dimensions = {0, 0};
-  if (!decoder->getDimensions(filePath, dimensions)) {
+  if (!decoder->getDimensions(filePath.c_str(), dimensions)) {
     renderErrorScreen(renderer, labels, tr(STR_FILE_OPEN_FAILED));
     return;
   }

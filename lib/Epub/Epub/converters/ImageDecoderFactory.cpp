@@ -42,6 +42,4 @@ ImageToFramebufferDecoder* ImageDecoderFactory::getDecoder(const char* imagePath
   return nullptr;
 }
 
-bool ImageDecoderFactory::isFormatSupported(const std::string& imagePath) {
-  return getDecoder(imagePath.c_str()) != nullptr;
-}
+bool ImageDecoderFactory::isFormatSupported(const char* imagePath) { return getDecoder(imagePath) != nullptr; }

@@ -298,7 +298,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
 
 size_t PngToFramebufferConverter::requiredHeapBytes() const { return MIN_FREE_HEAP_FOR_PNG; }
 
-bool PngToFramebufferConverter::getDimensionsStatic(const std::string& imagePath, ImageDimensions& out) {
+bool PngToFramebufferConverter::getDimensionsStatic(const char* imagePath, ImageDimensions& out) {
   size_t freeHeap = ESP.getFreeHeap();
   if (freeHeap < MIN_FREE_HEAP_FOR_PNG) {
     LOG_ERR("PNG", "Not enough heap for PNG decoder (%u free, need %u)", freeHeap, MIN_FREE_HEAP_FOR_PNG);
@@ -311,8 +311,7 @@ bool PngToFramebufferConverter::getDimensionsStatic(const std::string& imagePath
     return false;
   }
 
-  int rc = png->open(imagePath.c_str(), pngOpenWithHandle, pngCloseWithHandle, pngReadWithHandle, pngSeekWithHandle,
-                     nullptr);
+  int rc = png->open(imagePath, pngOpenWithHandle, pngCloseWithHandle, pngReadWithHandle, pngSeekWithHandle, nullptr);
   const ScopedCleanup cleanup{[&png]() { png->close(); }};
 
   if (rc != 0) {

@@ -5,15 +5,23 @@
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
+#include <PathBuffers.h>
 #include <PngToBmpConverter.h>
 #include <Utf8.h>
 #include <ZipFile.h>
+
+#include <cstring>
 
 #include "Epub/CoverPipelineHeap.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/TocNavParser.h"
 #include "Epub/parsers/TocNcxParser.h"
+
+namespace {
+// Longest href the allocation-free read will normalise into its stack buffer.
+constexpr size_t kMaxItemHrefLen = 512;
+}  // namespace
 
 bool Epub::findContentOpfFile(std::string* contentOpfFile) const {
   const auto containerPath = "META-INF/container.xml";
@@ -801,13 +809,26 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
 
 bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, const size_t chunkSize,
                                     const bool allowEarlyStop, const std::function<bool()>& cancelFn) const {
-  if (itemHref.empty()) {
+  return readItemContentsToStream(itemHref.c_str(), out, chunkSize, allowEarlyStop, cancelFn);
+}
+
+bool Epub::readItemContentsToStream(const char* itemHref, Print& out, const size_t chunkSize, const bool allowEarlyStop,
+                                    const std::function<bool()>& cancelFn) const {
+  if (itemHref == nullptr || itemHref[0] == '\0') {
     LOG_DBG("EBP", "Failed to read item, empty href");
     return false;
   }
 
-  const std::string path = FsHelpers::normalisePath(itemHref);
-  return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop, cancelFn);
+  // Normalise into a fixed buffer: the std::string normalisePath here allocated on every
+  // image probe.
+  char path[kMaxItemHrefLen];
+  size_t len = 0;
+  if (!FsHelpers::normalisePathTo(itemHref, std::strlen(itemHref), path, sizeof(path) - 1, len)) {
+    LOG_ERR("EBP", "Item href too long to normalise");
+    return false;
+  }
+  path[len] = '\0';
+  return ZipFile(filepath).readFileToStream(path, out, chunkSize, allowEarlyStop, cancelFn);
 }
 
 bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath) const {

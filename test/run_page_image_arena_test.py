@@ -55,7 +55,7 @@ CONTRACTS = [
     (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp",
      "self->currentPage->elementArena.take(sizeof(PageImage), alignof(PageImage))"),
     (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp",
-     "ImageBlock::constructIn(blockMemory, cachedImagePath.c_str()"),
+     "ImageBlock::constructIn(blockMemory, cached, resolved, displayWidth, displayHeight)"),
     (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp",
      "emplaceElement<PageHorizontalRule>(width, ruleThickness, xPos, currentPageNextY)"),
 ]

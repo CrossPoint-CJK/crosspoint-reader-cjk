@@ -367,7 +367,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
 
 size_t JpegToFramebufferConverter::requiredHeapBytes() const { return JPEG_DECODE_MIN_BLOCK_BYTES; }
 
-bool JpegToFramebufferConverter::getDimensionsStatic(const std::string& imagePath, ImageDimensions& out) {
+bool JpegToFramebufferConverter::getDimensionsStatic(const char* imagePath, ImageDimensions& out) {
   if (!jpegHeapAllowsDecode()) {
     LOG_ERR("JPG", "Not enough heap for JPEG decoder (maxAlloc=%u need=%u)",
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
@@ -381,10 +381,10 @@ bool JpegToFramebufferConverter::getDimensionsStatic(const std::string& imagePat
     return false;
   }
 
-  int rc = jpeg->open(imagePath.c_str(), jpegOpen, jpegClose, jpegRead, jpegSeek, nullptr);
+  int rc = jpeg->open(imagePath, jpegOpen, jpegClose, jpegRead, jpegSeek, nullptr);
   const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
   if (rc != 1) {
-    LOG_ERR("JPG", "Failed to open JPEG for dimensions (err=%d): %s", jpeg->getLastError(), imagePath.c_str());
+    LOG_ERR("JPG", "Failed to open JPEG for dimensions (err=%d): %s", jpeg->getLastError(), imagePath);
     return false;
   }
 

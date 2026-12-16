@@ -32,7 +32,7 @@ class ImageToFramebufferDecoder {
   // std::string here would be a throwing allocation under -fno-exceptions.
   virtual bool decodeToFramebuffer(const char* imagePath, GfxRenderer& renderer, const RenderConfig& config) = 0;
 
-  virtual bool getDimensions(const std::string& imagePath, ImageDimensions& dims) const = 0;
+  virtual bool getDimensions(const char* imagePath, ImageDimensions& dims) const = 0;
 
   virtual const char* getFormatName() const = 0;
 
