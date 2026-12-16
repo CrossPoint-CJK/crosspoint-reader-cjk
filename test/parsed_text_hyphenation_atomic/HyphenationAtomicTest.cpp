@@ -244,6 +244,26 @@ int main() {
     require(g_refusedBlocks > 0, "the starvation must actually refuse an allocation");
   }
 
+  // Targeted refusal of the dp/ans line-break tables (non-hyphenated path). Calibrated the
+  // same way: indices 16..33 belong to these tables, 34 to the final break table.
+  {
+    g_lineWords.clear();
+    g_refusedBlocks = 0;
+    ParsedText text(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/false);
+    for (int i = 0; i < 256; ++i) text.addWord(kLong, EpdFontFamily::REGULAR);
+    GfxRenderer renderer;
+    g_refuseAtBlock = 16;
+    g_blockIndex = 0;
+    text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
+    g_refuseAtBlock = -1;
+    std::printf("targeted rejectBlock=16 refused=%d emittedWords=%zu tokensLeft=%zu lineDropped=%d\n", g_refusedBlocks,
+                g_lineWords.size(), text.size(), text.lineDropped() ? 1 : 0);
+    require(g_refusedBlocks == 1, "the targeted dp refusal must actually hit a block");
+    require(text.lineDropped(), "a refused dp/ans table must report the layout as failed");
+    require(g_lineWords.empty(), "a refused dp/ans table must not produce a page");
+    require(text.size() > 0, "a refused dp/ans table must keep the tokens for a later pass");
+  }
+
   // Targeted refusal of the final break index table (non-hyphenated path). The index is
   // calibrated by scanning block indices with 256 words and hyphenation off: 0 hits the
   // width table, 1..33 are tolerated scratch, and 34 is the break table - with the fix the
@@ -264,6 +284,28 @@ int main() {
     require(text.lineDropped(), "a refused final break table must report the layout as failed");
     require(g_lineWords.empty(), "a refused final break table must not produce a page");
     require(text.size() > 0, "a refused final break table must keep the tokens for a later pass");
+  }
+
+  // Targeted refusal of the hyphenated path's break table. Calibrated by scanning block
+  // indices with 256 words and hyphenation on: 0 hits the width table, 5..10 are the
+  // hyphenated break table's own blocks (with the fix no page is emitted; without it a
+  // truncated 64-word page is), 11..21 are tolerated scratch, 22..28 are the next table.
+  {
+    g_lineWords.clear();
+    g_refusedBlocks = 0;
+    ParsedText text(/*extraParagraphSpacing=*/false, /*hyphenationEnabled=*/true);
+    for (int i = 0; i < 256; ++i) text.addWord(kLong, EpdFontFamily::REGULAR);
+    GfxRenderer renderer;
+    g_refuseAtBlock = 6;
+    g_blockIndex = 0;
+    text.layoutAndExtractLines(renderer, /*fontId=*/0, /*viewportWidth=*/100, [](std::unique_ptr<TextBlock>) {});
+    g_refuseAtBlock = -1;
+    std::printf("targeted-hyphen rejectBlock=6 refused=%d emittedWords=%zu tokensLeft=%zu lineDropped=%d\n",
+                g_refusedBlocks, g_lineWords.size(), text.size(), text.lineDropped() ? 1 : 0);
+    require(g_refusedBlocks == 1, "the targeted hyphenated refusal must actually hit a block");
+    require(text.lineDropped(), "a refused hyphenated break table must report the layout as failed");
+    require(g_lineWords.empty(), "a refused hyphenated break table must not produce a page");
+    require(text.size() > 0, "a refused hyphenated break table must keep the tokens for a later pass");
   }
 
   if (failures != 0) {
