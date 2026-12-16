@@ -278,8 +278,6 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     LOG_ERR("PGE", "OOM: Page");
     return nullptr;
   }
-  HeapInventory::addPage();
-
   uint16_t count;
   serialization::readPod(file, count);
 
@@ -316,6 +314,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     std::size_t resident = sizeof(Page);
     for (const PageElement* element : page->elements) resident += element->residentBytes();
     HeapInventory::addPageBytes(resident);
+    page->pageBytesRegistered_ = true;
   }
   LOG_DBG("PGE", "elements=%u blocks=%u allocs=%u maxblock=%u", static_cast<unsigned>(page->elements.size()),
           static_cast<unsigned>(page->elementArena.blockCount()),

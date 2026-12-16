@@ -101,6 +101,8 @@ class EpubReaderActivity final : public Activity {
   mutable DisplayPageTotal displayPageTotal_;
 
   int displayTotalPages() const;
+  // Real page count once the build is done, live estimate while it is still running.
+  int liveTotalPages() const;
   struct SavedPosition {
     int spineIndex;
     int pageNumber;

@@ -137,18 +137,25 @@ class Page {
   SmallChunkArray<FootnoteEntry, 512> footnotes;
   // Owns every element above; nothing here is individually freed.
   PageElementArena elementArena;
+  // True once this page's resident bytes were reported to the heap inventory.
+  bool pageBytesRegistered_ = false;
 
-  Page() = default;
+  // The page is counted here, not at the end of deserialization, so every page (including
+  // one abandoned half-way through deserialization, and pages built by the parser) is
+  // added and removed exactly once.
+  Page() { HeapInventory::addPage(); }
   // The destructor is virtual, so calling it through PageElement* dispatches to the real
-  // element type even though the storage belongs to the arena.
+  // element type even though the storage belongs to the arena. Resident bytes must be read
+  // while the elements are still alive, and only if they were ever registered.
   ~Page() {
+    if (pageBytesRegistered_) {
+      std::size_t resident = sizeof(Page);
+      for (const PageElement* element : elements) resident += element->residentBytes();
+      HeapInventory::removePageBytes(resident);
+    }
     for (PageElement* element : elements) {
       element->~PageElement();
     }
-    const std::size_t resident = std::accumulate(
-        elements.begin(), elements.end(), sizeof(Page),
-        [](const std::size_t sum, const PageElement* element) { return sum + element->residentBytes(); });
-    HeapInventory::removePageBytes(resident);
     HeapInventory::removePage();
   }
   Page(const Page&) = delete;

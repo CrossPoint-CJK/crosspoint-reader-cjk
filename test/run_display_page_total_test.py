@@ -56,6 +56,10 @@ def main() -> int:
     if 'LOG_INF("PCT", "spine=%d page=%d shownTotal=%d pct=%d"' not in activity:
         raise SystemExit("the status bar must log its percentage with the frozen total")
     # The internal real-time consumers must keep the live estimate.
+    if "const int totalPages = liveTotalPages();" not in activity:
+        raise SystemExit("KOReader sync must use the live total, not the frozen display total")
+    if "if (const auto page = displayTotalPages())" in activity:
+        raise SystemExit("sync must never read the frozen display total")
     if "const int activeTotalPages = section ? section->estimatedTotalPages() : 0;" not in activity:
         raise SystemExit("KOReader sync must keep the live estimate")
     if "CrossPointPosition EpubReaderActivity::getCurrentPosition() const {" not in activity or \

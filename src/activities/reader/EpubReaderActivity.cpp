@@ -289,6 +289,12 @@ void EpubReaderActivity::onExit() {
   }
 }
 
+int EpubReaderActivity::liveTotalPages() const {
+  if (!section) return cachedChapterTotalPageCount;
+  return ::liveTotalPages(section->isBuilding(), static_cast<int>(section->estimatedTotalPages()),
+                          static_cast<int>(section->pageCount));
+}
+
 int EpubReaderActivity::displayTotalPages() const {
   if (!section) return cachedChapterTotalPageCount;
   const bool building = section->isBuilding();
@@ -1163,7 +1169,10 @@ bool EpubReaderActivity::launchKOReaderSync() {
   if (!KOREADER_STORE.hasCredentials()) return false;  // no-op: nothing to launch
 
   const int currentPage = section ? section->currentPage : nextPageNumber;
-  const int totalPages = section ? displayTotalPages() : cachedChapterTotalPageCount;
+  // Sync and progress persistence need the live value: a frozen display total (say 4 while
+  // the real chapter has 40 pages) written into progress.bin or the KOReader payload makes
+  // the remote side remap pages against the wrong length.
+  const int totalPages = liveTotalPages();
   std::optional<uint16_t> paragraphIndex;
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     const uint16_t paragraphPage =

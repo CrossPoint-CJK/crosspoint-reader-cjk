@@ -83,6 +83,16 @@ int main() {
   const int second = unfrozen.resolve(true, 1, 6, 0);
   require(first <= second, "the same section must not report a shrinking displayed total");
 
+  // Sync/persistence use the live total, never the frozen display one: freezing 4 for a
+  // chapter that really has 40 pages must not leak into progress.bin or the sync payload.
+  require(liveTotalPages(true, 4, 0) == 4, "while building the live total is the estimate");
+  require(liveTotalPages(false, 4, 40) == 40, "a finished chapter reports its real page count");
+  DisplayPageTotal display;
+  require(display.resolve(true, 1, 4, 0) == 4, "display freezes the early estimate");
+  require(display.resolve(false, 1, 4, 40) == 4, "display keeps showing the frozen 4");
+  require(liveTotalPages(false, 4, 40) == 40, "the sync value stays 40 while the display stays 4");
+  require(display.shown() != liveTotalPages(false, 4, 40), "display and sync must be allowed to differ");
+
   if (failures != 0) {
     std::printf("%d check(s) failed\n", failures);
     return 1;
