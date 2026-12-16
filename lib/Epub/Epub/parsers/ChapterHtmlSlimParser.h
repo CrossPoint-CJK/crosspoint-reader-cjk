@@ -28,7 +28,7 @@ class ChapterHtmlSlimParser {
  public:
   // Why parseStep() returned Error, so the section builder can distinguish a transient
   // resource failure (retry) from a malformed document (report).
-  enum class ParseErrorReason : uint8_t { None, BufferAlloc, FileRead, Xml };
+  enum class ParseErrorReason : uint8_t { None, BufferAlloc, FileRead, Xml, PageLineOom };
 
  private:
   std::shared_ptr<Epub> epub;
@@ -121,6 +121,9 @@ class ChapterHtmlSlimParser {
   XML_Parser xmlParser_ = nullptr;
   // One fallback notice per section, not one per parse step.
   bool parseBufferFallbackLogged_ = false;
+  // Set when a page could not accept a line: the build must fail rather than commit a
+  // cache that is missing text.
+  bool pageBuildFailed_ = false;
   ParseErrorReason parseErrorReason_ = ParseErrorReason::None;
   HalFile parseFile_;
   uint32_t parseStartTime_ = 0;

@@ -550,6 +550,11 @@ Section::BuildResult Section::buildSomeMore(const int maxPages, const int maxPar
         case ChapterHtmlSlimParser::ParseErrorReason::FileRead:
           failBuild(section_build::FailSite::ReadError);
           break;
+        case ChapterHtmlSlimParser::ParseErrorReason::PageLineOom:
+          // A line could not be placed: the page would be missing text, so this build must
+          // not be kept as a reusable cache.
+          failBuild(section_build::FailSite::PageWrite);
+          break;
         default:
           failBuild(section_build::FailSite::ParseError);
           break;

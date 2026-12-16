@@ -1468,6 +1468,14 @@ ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep(const size_t
     return ParseStatus::Error;
   }
 
+  if (pageBuildFailed_) {
+    // A page refused a line: stop the build so Section records the failure instead of
+    // committing a cache that is silently missing text.
+    parseErrorReason_ = ParseErrorReason::PageLineOom;
+    LOG_ERR("EHP", "Page build failed (line dropped); failing the section build");
+    return ParseStatus::Error;
+  }
+
   return done ? ParseStatus::Done : ParseStatus::More;
 }
 
@@ -1541,8 +1549,24 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     currentPageNextY = 0;
   }
 
+  // Place the line first: the footnotes below are committed only once the element is
+  // actually in the page, or a failed line would move its footnotes onto a page that does
+  // not contain their anchor.
+  const int16_t xOffset = line->getBlockStyle().leftInset();
+  const uint16_t lineWords = line->wordCount();
+  if (currentPage->emplaceElement<PageLine>(std::move(line), xOffset, currentPageNextY) == nullptr) {
+    // The page is now missing a line. Report it so the build fails instead of committing a
+    // reusable cache that silently lacks text.
+    pageBuildFailed_ = true;
+    LOG_ERR("EHP", "OOM: PageLine arena free=%u max=%u",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    return;
+  }
+  currentPageNextY += lineHeight;
+
   // Track cumulative words to assign footnotes to the page containing their anchor
-  wordsExtractedInBlock += line->wordCount();
+  wordsExtractedInBlock += lineWords;
   size_t footnoteCount = 0;
   while (footnoteCount < pendingFootnotes.size() && pendingFootnotes[footnoteCount].first <= wordsExtractedInBlock) {
     ++footnoteCount;
@@ -1551,16 +1575,6 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     currentPage->addFootnote(pendingFootnotes[i].second.number, pendingFootnotes[i].second.href);
   }
   pendingFootnotes.eraseFront(footnoteCount);
-
-  // Apply horizontal left inset (margin + padding) as x position offset
-  const int16_t xOffset = line->getBlockStyle().leftInset();
-  if (currentPage->emplaceElement<PageLine>(std::move(line), xOffset, currentPageNextY) == nullptr) {
-    LOG_ERR("EHP", "OOM: PageLine arena free=%u max=%u",
-            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
-            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
-    return;
-  }
-  currentPageNextY += lineHeight;
 }
 
 void ChapterHtmlSlimParser::makePages() {

@@ -41,6 +41,14 @@ def check_contracts() -> list[str]:
     for site in SITES:
         if f"failBuild(section_build::FailSite::{site})" not in section:
             failures.append(f"Section.cpp: missing failBuild(section_build::FailSite::{site})")
+    # A dropped page line must fail the build, not be committed as a reusable cache.
+    parser = (ROOT / "lib" / "Epub" / "Epub" / "parsers" / "ChapterHtmlSlimParser.cpp").read_text(encoding="utf-8")
+    if "pageBuildFailed_ = true;" not in parser:
+        failures.append("ChapterHtmlSlimParser.cpp: a failed page line must set pageBuildFailed_")
+    if "ParseErrorReason::PageLineOom" not in parser:
+        failures.append("ChapterHtmlSlimParser.cpp: a dropped line must report PageLineOom")
+    if "ParseErrorReason::PageLineOom" not in section:
+        failures.append("Section.cpp: PageLineOom must map to a fail site")
     # A chapter switch must not fail because a build is already running: keep it and
     # report Started. The tmp .bin open is retried after removing a stale file.
     if "build already active for spine" not in section or "return StartBuildResult::Started;" not in section:
