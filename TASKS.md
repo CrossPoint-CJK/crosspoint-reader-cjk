@@ -897,3 +897,11 @@ Lead 此前用 `git -c user.name=lead -c user.email=lead@local` 显式覆盖了�
 - T58（dev-3，`563eb512`+`94e6efe2`+`5ba23196`）：`calculateWordWidths` 宽度块被拒、`computeLineBreaks` 的 dp/ans 被拒、`computeHyphenatedLineBreaks` break 表被拒三处均置 `lineDropped_ = true`；`layoutAndExtractLines` 两处检查并提前 return；经 `pageBuildFailed_`→`parseStep PageLineOom`→`Section failBuild` 不写缓存。反证用**堆饿死**（非 test 后门）。
   - **注意**：dev-3 首报的提交号 `94e6efe2` 只含测试，生产修复实际在 `563eb512`；已核实后补合。
 - T50（dev-2，`cfb88b38`）：图像路径构造改为**零堆分配**，探测失败置 `pageBuildFailed_`；新增 `test/run_image_path_chain_test.py`。
+
+## 侧边上下键修复（2026-12-16，dev-4 `eaf3edfd`）
+
+- 新建 `src/input/SideButtonMap.h`：`kPhysicalUpper = HalGPIO::BTN_DOWN(5)`、`kPhysicalLower = HalGPIO::BTN_UP(4)`（`8e3747d2` 记载的 X4 反向极性怪癖）；`static_assert` 锁死；`resolve(layout, followOrientation, orientation)` 一张表给出 `up/down/previous/next`。
+- `MappedInputManager::mapButton` 改走该表：`Button::Up/Down` 用 `side.up/down`（菜单遵守 sideButtonLayout，Disabled 回退 PrevNext 保证可导航）；`PageBack/PageForward` 用 `side.previous/next`（语义翻页不镜像，Landscape CCW 保留 swap；Disabled 置 kNone）。
+- 串口注入新增 `PAGEBACK`/`PAGEFORWARD`（`src/main.cpp`），`run_side_button_polarity_test.py` 进 gate。
+- 真机验证：`NAVNEXT/NAVPREVIOUS` 高亮行 146→186→226→186（菜单方向正确）；`PAGEFORWARD`/`PAGEBACK` 每按一次 3 条 `[ERS]`、无 abort、无 PTX guard。
+- 仍待用户物理按键确认极性（文档证据，未经实测）。
