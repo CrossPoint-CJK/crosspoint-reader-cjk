@@ -34,6 +34,10 @@ class ImageToFramebufferDecoder {
 
   virtual const char* getFormatName() const = 0;
 
+  // Free heap the decoder needs before it can start (0 = no gate). Callers check this so a
+  // doomed decode is reported with a reason instead of failing inside the decoder.
+  virtual size_t requiredHeapBytes() const { return 0; }
+
  protected:
   // Size validation helpers
   static constexpr int MAX_SOURCE_PIXELS = 3145728;  // 2048 * 1536
