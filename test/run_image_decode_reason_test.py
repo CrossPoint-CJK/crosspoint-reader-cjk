@@ -41,16 +41,26 @@ for reason in ('logSkip("heap", need)', 'logSkip("extract", 0)', 'logSkip("read"
 require(DECODER_H, "virtual size_t requiredHeapBytes() const { return 0; }", "ImageToFramebufferDecoder.h")
 require(JPEG_H, "size_t requiredHeapBytes() const override;", "JpegToFramebufferConverter.h")
 require(PNG_H, "size_t requiredHeapBytes() const override;", "PngToFramebufferConverter.h")
-require(JPEG_C, "return MIN_FREE_HEAP_FOR_JPEG;", "JpegToFramebufferConverter.cpp")
 require(PNG_C, "return MIN_FREE_HEAP_FOR_PNG;", "PngToFramebufferConverter.cpp")
 require(IMAGE_BLOCK, "const size_t need = decoder->requiredHeapBytes();", "ImageBlock.cpp")
-require(IMAGE_BLOCK, "if (need > 0 && ESP.getFreeHeap() < need) {", "ImageBlock.cpp")
+require(IMAGE_BLOCK, "heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= need", "ImageBlock.cpp")
 require(IMAGE_BLOCK, "fcm->clearCache();", "ImageBlock.cpp")
 # The gate must run before the decoder so a doomed attempt never fragments the heap.
 gate = "const size_t need = decoder->requiredHeapBytes();"
 decode = "decoder->decodeToFramebuffer(imagePath, renderer, config)"
 if gate in IMAGE_BLOCK and decode in IMAGE_BLOCK and IMAGE_BLOCK.index(gate) > IMAGE_BLOCK.index(decode):
     failures.append("ImageBlock.cpp: the heap gate must run before decodeToFramebuffer")
+
+# The gate must be the decoder object's real contiguous size plus a small margin, not the
+# old 20 KB + 16 KB estimate the device could never satisfy.
+require(JPEG_C, "constexpr size_t JPEG_DECODE_MIN_BLOCK_BYTES = sizeof(JPEGDEC) + JPEG_DECODE_HEADROOM_BYTES;",
+        "JpegToFramebufferConverter.cpp")
+require(JPEG_C, "heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= JPEG_DECODE_MIN_BLOCK_BYTES",
+        "JpegToFramebufferConverter.cpp")
+require(JPEG_C, "return JPEG_DECODE_MIN_BLOCK_BYTES;", "JpegToFramebufferConverter.cpp")
+for banned in ("JPEG_DECODER_APPROX_SIZE = 20 * 1024", "MIN_FREE_HEAP_FOR_JPEG"):
+    if banned in JPEG_C:
+        failures.append(f"JpegToFramebufferConverter.cpp: the old estimate must be gone ({banned})")
 
 if failures:
     for failure in failures:

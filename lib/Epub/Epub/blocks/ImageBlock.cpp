@@ -422,16 +422,18 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   // framebuffer is available as ZIP inflate scratch. Keep this fallback for
   // callers outside the reader; it may fail gracefully under low memory.
   if (!prepareSource(cancellation)) {
-    logSkip("extract", 0);
-    return false;
+    return false;  // cancelled; no reason line
   }
 
   // No cache - need to decode the image
   // Check if image file exists
   HalFile file;
   if (!Storage.openFileForRead("IMG", imagePath, file)) {
+    // The extracted source is absent: extraction failed or never ran (prepareSource keeps the
+    // page navigable and the next render retries it). Distinct from a present-but-unreadable
+    // cache, which logs reason=read.
     LOG_ERR("IMG", "Image file not found: %s", imagePath.c_str());
-    logSkip("read", 0);
+    logSkip("extract", 0);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);
     return true;
@@ -476,10 +478,13 @@ bool ImageBlock::render(GfxRenderer& renderer, const int x, const int y, const P
   // Free the rebuildable font cache and retry once (the reader clears it before image
   // extraction, but the page prewarm can repopulate it before this decode).
   const size_t need = decoder->requiredHeapBytes();
-  if (need > 0 && ESP.getFreeHeap() < need) {
+  const auto heapAllowsDecode = [need]() {
+    return need == 0 || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= need;
+  };
+  if (!heapAllowsDecode()) {
     if (auto* fcm = renderer.getFontCacheManager()) fcm->clearCache();
   }
-  if (need > 0 && ESP.getFreeHeap() < need) {
+  if (!heapAllowsDecode()) {
     logSkip("heap", need);
     rememberImageFailure(imagePath);
     renderPlaceholder(renderer, x, y);

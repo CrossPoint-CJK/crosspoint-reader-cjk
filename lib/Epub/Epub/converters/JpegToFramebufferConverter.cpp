@@ -6,6 +6,7 @@
 #include <JPEGDEC.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <esp_heap_caps.h>
 
 #include <cstdlib>
 #include <memory>
@@ -89,10 +90,16 @@ int32_t jpegSeek(JPEGFILE* pFile, int32_t pos) {
   return pos;
 }
 
-// JPEGDEC object is ~17 KB due to internal decode buffers.
-// Heap-allocate on demand so memory is only used during active decode.
-constexpr size_t JPEG_DECODER_APPROX_SIZE = 20 * 1024;
-constexpr size_t MIN_FREE_HEAP_FOR_JPEG = JPEG_DECODER_APPROX_SIZE + 16 * 1024;
+// The decoder object holds all of its working state (JPEGDEC.cpp makes no heap allocations)
+// and the framebuffer path streams rows through the draw callback, so the only other buffers
+// are the small streamed cache band and row buffers. Gate on the contiguous block the object
+// actually needs plus that margin, instead of the old 20 KB + 16 KB estimate that the device
+// could never satisfy (free ~23-30 KB, largest block smaller).
+constexpr size_t JPEG_DECODE_HEADROOM_BYTES = 4 * 1024;
+constexpr size_t JPEG_DECODE_MIN_BLOCK_BYTES = sizeof(JPEGDEC) + JPEG_DECODE_HEADROOM_BYTES;
+
+// A single contiguous block must hold the decoder object; total free heap is not enough.
+bool jpegHeapAllowsDecode() { return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= JPEG_DECODE_MIN_BLOCK_BYTES; }
 
 // Choose JPEGDEC's built-in scale factor for coarse downscaling.
 // Returns the scale denominator (1, 2, 4, or 8) and sets jpegScaleOption.
@@ -358,12 +365,13 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
 
 }  // namespace
 
-size_t JpegToFramebufferConverter::requiredHeapBytes() const { return MIN_FREE_HEAP_FOR_JPEG; }
+size_t JpegToFramebufferConverter::requiredHeapBytes() const { return JPEG_DECODE_MIN_BLOCK_BYTES; }
 
 bool JpegToFramebufferConverter::getDimensionsStatic(const std::string& imagePath, ImageDimensions& out) {
-  size_t freeHeap = ESP.getFreeHeap();
-  if (freeHeap < MIN_FREE_HEAP_FOR_JPEG) {
-    LOG_ERR("JPG", "Not enough heap for JPEG decoder (%u free, need %u)", freeHeap, MIN_FREE_HEAP_FOR_JPEG);
+  if (!jpegHeapAllowsDecode()) {
+    LOG_ERR("JPG", "Not enough heap for JPEG decoder (maxAlloc=%u need=%u)",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(JPEG_DECODE_MIN_BLOCK_BYTES));
     return false;
   }
 
@@ -391,9 +399,10 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
                                                      const RenderConfig& config) {
   LOG_DBG("JPG", "Decoding JPEG: %s", imagePath.c_str());
 
-  size_t freeHeap = ESP.getFreeHeap();
-  if (freeHeap < MIN_FREE_HEAP_FOR_JPEG) {
-    LOG_ERR("JPG", "Not enough heap for JPEG decoder (%u free, need %u)", freeHeap, MIN_FREE_HEAP_FOR_JPEG);
+  if (!jpegHeapAllowsDecode()) {
+    LOG_ERR("JPG", "Not enough heap for JPEG decoder (maxAlloc=%u need=%u)",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(JPEG_DECODE_MIN_BLOCK_BYTES));
     return false;
   }
 
